@@ -1,5 +1,6 @@
 """LAN remote for a Windows desktop, using only the Python standard library."""
 import argparse
+import os
 import io
 import uuid
 import webbrowser
@@ -15,6 +16,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from app_version import VERSION
 from controller import ACTIONS, WindowsController
 from network import Advertiser, addresses, discover
 import qrcode
@@ -26,6 +28,7 @@ SESSION_TTL = 12 * 60 * 60
 
 class RemoteServer(ThreadingHTTPServer):
     daemon_threads = True
+    allow_reuse_address = os.name != 'nt'
 
     def __init__(self, address, controller):
         if ':' in address[0]:
@@ -43,12 +46,14 @@ class RemoteServer(ThreadingHTTPServer):
         self.desktop_lock = threading.Lock()
 
     def server_bind(self):
+        if os.name == 'nt':
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         if self.address_family == socket.AF_INET6:
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
         super().server_bind()
 
     def identity(self):
-        return {'service': 'suishoukong', 'version': 1, 'id': self.device_id,
+        return {'service': 'suishoukong', 'version': 1, 'app_version': VERSION, 'id': self.device_id,
                 'name': socket.gethostname(), 'port': self.server_port,
                 'controllable': self.controller is not None,
                 'urls': addresses(self.server_port)}
@@ -62,7 +67,7 @@ class RemoteServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = 'LocalRemote/1.0'
+    server_version = f'Suishoukong/{VERSION}'
 
     def log_message(self, *_):
         pass  # Pairing credentials and window titles never enter request logs.
@@ -211,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
             attempts.append(now)
             code = data.get('code')
             if not isinstance(code, str) or not hmac.compare_digest(code.encode(), self.server.code.encode()):
-                return self.respond(403, {'error': '配对码不正确，请查看被控电脑的终端。'})
+                return self.respond(403, {'error': '配对码不正确，请查看被控电脑上显示的配对码。'})
             self.server.sessions = {key: value for key, value in self.server.sessions.items()
                                     if value['expires'] > now}
             if len(self.server.sessions) >= 100:

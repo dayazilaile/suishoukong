@@ -2,29 +2,32 @@
 
 通过自己的电脑端和手机端，在可互访的局域网中控制 Windows 窗口、文档翻页和音乐。连接时选择电脑，软件自动尝试可用地址。
 
-## Windows 电脑端
+## 下载与启动（v2.1.0）
 
-下载便携包，完整解压，然后双击 `start-windows.bat`。便携包已包含 Windows x64 Python 运行环境和依赖，首次启动会打开查找电脑页面，终端中显示配对码。Windows 10 / 11 x64 桌面需要保持登录和解锁。
+[下载随手控最新版本](https://github.com/dayazilaile/suishoukong/releases/latest)
 
-Windows 防火墙提示时允许随手控内置 Python 在**专用网络**通信。自动发现使用 UDP 5353（mDNS）及 UDP 48765，控制页面默认使用 TCP 8765。软件使用现有网络权限。
+### Windows 电脑端
 
-在另一台电脑上运行 `control-windows.bat`，会自动查找已启动的被控电脑，点击电脑名称即可打开控制页并输入配对码。控制端默认使用本机 8766 端口，与被控端可以同时运行。
+1. 下载 `Suishoukong-Windows-v2.1.0.zip`，选择“全部解压”。
+2. 进入 `Suishoukong-v2.1.0` 文件夹，双击 `Suishoukong.exe`。
+3. 点击“启动随手控”，窗口中会显示 8 位配对码。端口默认 8765。
+4. 手机安装随手控安卓客户端，搜索并选择电脑，输入配对码即可控制。
 
-也可以使用源码，安装 Python 3.10+ 并运行以下命令。
+电脑端包含 Python、窗口组件和依赖，保留 EXE 同目录的 `_internal` 文件夹。窗口标题显示“随手控 v2.1.0”。运行期间保持窗口开启。端口配置自动保存到 `%LOCALAPPDATA%\Suishoukong\desktop-settings.json`，重启服务会更换配对码。启动异常会弹窗提示，日志位于 `%LOCALAPPDATA%\Suishoukong\startup.log`。
 
-```sh
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python server.py
-```
+点击“连接页面与二维码”可打开浏览器入口，也可查找局域网其他电脑。手机浏览器可以扫描电脑页面中的二维码连接。Windows 10 / 11 x64 桌面需要保持登录和解锁。
 
-仅控制其他电脑时加 `--control --port 8766`。端口占用可通过 `--port 8767` 指定其他端口，发现服务会公告实际端口。
+Windows 防火墙提示时允许随手控在**专用网络**通信。自动发现使用 UDP 5353（mDNS）及 UDP 48765，控制页面默认使用 TCP 8765。
+
+### 源码入口
+
+安装 Python 3.10+ 后执行 `python -m pip install -r requirements.txt`。运行 `python desktop.py` 打开启动窗口，运行 `python server.py` 使用命令行入口。命令行也支持 `--control --port 8766` 来查找并控制其他电脑。源码启动脚本 `start-windows.bat` 会优先打开同目录的独立 EXE。
 
 ## 手机端
 
 ### Android 6.0 或更新版本
 
-安装 `suishoukong-android.apk`，打开随手控。客户端同时通过 mDNS 和 UDP 查找电脑，对多个地址及现有网络进行可达性验证。点击电脑后自动选择成功的连接路径，输入电脑终端中的配对码即可控制。再次启动会尝试连接上次使用的电脑。
+安装 `Suishoukong-Android-v2.1.0.apk`，打开随手控。客户端同时通过 mDNS 和 UDP 查找电脑，对多个地址及现有网络进行可达性验证。点击电脑后自动选择成功的连接路径，输入电脑随手控窗口中的配对码即可控制。再次启动会尝试连接上次使用的电脑。
 
 客户端使用手机现有的 Wi-Fi、以太网、USB 网络等连接。电脑可以通过网线接入，手机可以通过 Wi-Fi 接入。手机同时开启移动数据时，客户端会尝试将控制连接绑定到可达的局域网网络。
 
@@ -73,6 +76,6 @@ node --check web/devices.js
 
 测试包含真实 UDP 发现、HTTP 身份验证、IPv4／IPv6 双栈，以及配对、权限和控制指令测试。真实 Windows 输入操作及安卓无线网络行为仍需要在设备上验收。
 
-便携 Windows x64 包可运行 `python tools/package_windows.py` 构建。脚本从 Python Software Foundation 的 NuGet 包提取运行环境并校验官方 SHA512，通过 pip 下载 Windows wheels 并检查 wheel RECORD 哈希。运行环境及依赖的许可证随包保留。
+独立 Windows x64 包由 GitHub Actions 在 Windows 上构建并验证，使用 `python tools/package_windows.py --standalone` 打包。命令行运行环境便携包也可运行 `python tools/package_windows.py` 构建。脚本从 Python Software Foundation 的 NuGet 包提取运行环境并校验官方 SHA512，通过 pip 下载 Windows wheels 并检查 wheel RECORD 哈希。运行环境及依赖的许可证随包保留。
 
 安卓包可在 Linux + Java 17 或更新版本环境运行 `python tools/build_android.py` 构建。脚本从 Google 官方仓库读取 SDK 校验值，校验下载的 Android SDK 平台和构建工具，并校验 Eclipse Java 编译器的官方 Maven 校验值。APK 构建后执行签名验证。开发证书位于忽略的 `.build-tools` 目录，请在后续更新时保留同一证书以便覆盖安装。

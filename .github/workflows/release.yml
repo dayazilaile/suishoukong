@@ -1,0 +1,66 @@
+name: Build Suishoukong Windows
+on:
+  push:
+    tags:
+      - 'v2.*'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller==6.16.0
+      - name: Test Suishoukong
+        shell: pwsh
+        run: |
+          $output = & python -m unittest discover -s tests -v 2>&1
+          $result = $LASTEXITCODE
+          $output | ForEach-Object { Write-Output $_.ToString() }
+          if ($result -ne 0) {
+            $message = ($output -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Suishoukong tests::$message"
+          }
+          exit $result
+      - name: Build desktop application
+        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name Suishoukong --collect-submodules zeroconf --collect-submodules ifaddr --add-data "web;web" --add-data "VERSION;." desktop.py
+      - name: Check packaged application
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath dist/Suishoukong/Suishoukong.exe -ArgumentList '--check-startup' -PassThru
+          if (-not $process.WaitForExit(90000)) {
+            Stop-Process -Id $process.Id -Force
+            $log = Join-Path $env:LOCALAPPDATA 'Suishoukong/startup.log'
+            if (Test-Path $log) { $text = (Get-Content -Raw $log).Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A'); Write-Output "::error title=Suishoukong startup::$text" }
+            throw 'Packaged startup check timed out'
+          }
+          if ($process.ExitCode -ne 0) { throw 'Packaged startup check failed' }
+      - name: Package matching Windows and Android releases
+        run: python tools/package_windows.py --standalone
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Suishoukong-Windows
+          path: dist/Suishoukong-Windows-v*.zip
+      - name: Publish matching release files
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($env:RELEASE_TAG -ne "v$version") { throw 'Version mismatch' }
+          $apk = "downloads/Suishoukong-Android-v$version.apk"
+          if (-not (Test-Path $apk)) { throw 'Matching Android APK missing' }
+          gh release view $env:RELEASE_TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:RELEASE_TAG --verify-tag --title "随手控 $env:RELEASE_TAG" --notes "Suishoukong LAN remote control. Window switching, page navigation and music control. Extract the Windows ZIP and run Suishoukong.exe. Start the service and pair the Android client using the displayed 8-digit code." --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          gh release upload $env:RELEASE_TAG "dist/Suishoukong-Windows-v$version.zip" $apk --clobber

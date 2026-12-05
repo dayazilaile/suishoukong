@@ -3,3 +3,5 @@ __pycache__/
 .venv/
 .build-tools/
 build/
+dist/
+*.spec

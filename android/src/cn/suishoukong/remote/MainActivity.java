@@ -112,7 +112,13 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(40, 64, 40, 40);
         root.setBackgroundColor(Color.rgb(16, 19, 21));
-        root.addView(text("随手控", 30, Color.WHITE));
+        String appTitle;
+        try {
+            appTitle = "随手控 v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException error) {
+            appTitle = "随手控";
+        }
+        root.addView(text(appTitle, 30, Color.WHITE));
         root.addView(text("附近的电脑", 22, Color.rgb(192, 241, 125)));
         status = text("正在自动查找可连接的电脑…", 14, Color.LTGRAY);
         root.addView(status);

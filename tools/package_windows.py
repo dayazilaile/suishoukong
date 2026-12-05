@@ -1,5 +1,7 @@
 """Create a portable Windows x64 bundle with the PSF's CPython runtime."""
+import argparse
 import base64
+import os
 import csv
 import hashlib
 import io
@@ -24,7 +26,45 @@ def safe_extract(archive, destination):
     archive.extractall(destination)
 
 
+def package_standalone():
+    version = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+    if os.getenv('GITHUB_REF_TYPE') == 'tag' and os.getenv('GITHUB_REF_NAME') != 'v' + version:
+        raise RuntimeError('Release tag and application version do not match')
+    directory = ROOT / 'dist' / 'Suishoukong'
+    if not (directory / 'Suishoukong.exe').is_file() or not (directory / '_internal').is_dir():
+        raise RuntimeError('Build the Windows application first')
+    archive = ROOT / 'dist' / f'Suishoukong-Windows-v{version}.zip'
+    prefix = f'Suishoukong-v{version}'
+    instructions = f"""随手控 v{version} · 局域网遥控器
+
+1. 完整解压后双击 Suishoukong.exe。
+2. 点击“启动随手控”，窗口显示 8 位配对码。
+3. 手机安装随手控安卓客户端，搜索并选择电脑，输入配对码。
+4. 即可切换窗口、翻页和控制音乐。另一台电脑也可通过连接页面操作。
+
+端口默认 8765，运行期间保持随手控窗口开启。
+包内已包含运行环境，请保留 _internal 文件夹。
+Windows 防火墙提示时允许专用网络通信。
+需要两端所在的网络允许设备互访。
+"""
+    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as output:
+        for path in directory.rglob('*'):
+            if path.is_file():
+                output.write(path, prefix + '/' + path.relative_to(directory).as_posix())
+        output.writestr(prefix + '/VERSION', version + '\n')
+        output.writestr(prefix + '/使用说明.txt', instructions.encode('utf-8-sig'))
+    with zipfile.ZipFile(archive) as output:
+        assert output.testzip() is None
+    print(archive)
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--standalone', action='store_true')
+    args = parser.parse_args()
+    if args.standalone:
+        package_standalone()
+        return
     CACHE.mkdir(exist_ok=True)
     package = CACHE / 'python-windows.nupkg'
     metadata_url = f'https://api.nuget.org/v3/registration5-semver1/python/{VERSION}.json'
@@ -74,7 +114,7 @@ def main():
                     if actual != expected:
                         raise RuntimeError(f'Wheel RECORD mismatch in {path.name}')
             safe_extract(source, site)
-    for name in ['server.py', 'controller.py', 'network.py', 'README.md', 'requirements.txt',
+    for name in ['server.py', 'controller.py', 'network.py', 'app_version.py', 'VERSION', 'README.md', 'requirements.txt',
                  'start-windows.bat', 'control-windows.bat']:
         data = (ROOT / name).read_bytes()
         if name.endswith('.bat'):

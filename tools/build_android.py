@@ -45,6 +45,9 @@ def run(*args):
 
 
 def main():
+    version = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+    major, minor, patch = map(int, version.split('.'))
+    version_code = major * 1000000 + minor * 1000 + patch
     CACHE.mkdir(exist_ok=True)
     BUILD.mkdir(parents=True, exist_ok=True)
     with urlopen(BASE + 'repository2-1.xml', timeout=30) as response:
@@ -82,8 +85,8 @@ def main():
         '--min-api', '23', '--lib', android_jar, '--output', dex, *classes.rglob('*.class'))
     unsigned = BUILD / 'unsigned.apk'
     run(aapt2, 'link', '-I', android_jar, '--manifest', ROOT / 'android' / 'AndroidManifest.xml',
-        '--min-sdk-version', '23', '--target-sdk-version', '35', '--version-code', '2',
-        '--version-name', '2.0', '-o', unsigned)
+        '--min-sdk-version', '23', '--target-sdk-version', '35', '--version-code', str(version_code),
+        '--version-name', version, '-o', unsigned)
     with zipfile.ZipFile(unsigned, 'a') as archive:
         archive.write(dex / 'classes.dex', 'classes.dex')
     aligned = BUILD / 'aligned.apk'
@@ -93,7 +96,7 @@ def main():
         run('keytool', '-genkeypair', '-keystore', key, '-storepass', 'android', '-keypass', 'android',
             '-alias', 'development', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '3650',
             '-dname', 'CN=Suishoukong Development')
-    apk = ROOT / 'build' / 'suishoukong-android.apk'
+    apk = ROOT / 'build' / f'Suishoukong-Android-v{version}.apk'
     run('java', '-jar', build_tools / 'lib' / 'apksigner.jar', 'sign', '--ks', key,
         '--ks-pass', 'pass:android', '--out', apk, aligned)
     run('java', '-jar', build_tools / 'lib' / 'apksigner.jar', 'verify', '--verbose', apk)
