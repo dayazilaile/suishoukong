@@ -33,6 +33,13 @@ class Presentation:
 
 
 class NewApiTests(unittest.TestCase):
+    def test_stopped_server_does_not_create_office_worker(self):
+        server = RemoteServer(('127.0.0.1', 0), Controller(), presentation_factory=Presentation)
+        server.server_close()
+        with self.assertRaises(RuntimeError):
+            _ = server.presentations
+        self.assertIsNone(server._presentations)
+
     def test_authentication_close_tabs_presentations_and_folder_boundary(self):
         with tempfile.TemporaryDirectory() as directory:
             controller = Controller()

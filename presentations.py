@@ -1,6 +1,6 @@
 """PowerPoint/WPS automation on one STA thread, with bounded preview caching."""
 from collections import OrderedDict
-from concurrent.futures import Future, TimeoutError
+from concurrent.futures import CancelledError, Future, InvalidStateError, TimeoutError
 import hashlib
 import os
 from pathlib import Path
@@ -38,19 +38,23 @@ class PresentationManager:
         self.provider = provider
         self.queue = Queue(maxsize=32)
         self.stopping = threading.Event()
+        self.lifecycle_lock = threading.Lock()
         self.thread = threading.Thread(target=self.run, daemon=True, name='Suishoukong-Office')
         self.thread.start()
 
     def call(self, method, *args):
-        if self.stopping.is_set():
-            raise RuntimeError('演示控制服务已停止。')
         future = Future()
-        try:
-            self.queue.put_nowait((future, method, args))
-        except Full:
-            raise RuntimeError('演示软件忙，请稍后重试。') from None
+        with self.lifecycle_lock:
+            if self.stopping.is_set():
+                raise RuntimeError('演示控制服务已停止。')
+            try:
+                self.queue.put_nowait((future, method, args))
+            except Full:
+                raise RuntimeError('演示软件忙，请稍后重试。') from None
         try:
             return future.result(timeout=7)
+        except CancelledError:
+            raise RuntimeError('演示控制服务已停止。') from None
         except TimeoutError:
             future.cancel()
             raise RuntimeError('演示软件响应超时，请在电脑上确认操作结果后再重试。') from None
@@ -71,6 +75,9 @@ class PresentationManager:
                         future, method, args = self.queue.get(timeout=0.2)
                     except Empty:
                         continue
+                    if self.stopping.is_set():
+                        future.cancel()
+                        continue
                     if not future.set_running_or_notify_cancel():
                         continue
                     try:
@@ -81,8 +88,9 @@ class PresentationManager:
                     else:
                         future.set_result(result)
         finally:
-            self.stopping.set()
-            self.reject_pending()
+            with self.lifecycle_lock:
+                self.stopping.set()
+                self.reject_pending()
             if pythoncom is not None:
                 pythoncom.CoUninitialize()
 
@@ -92,12 +100,15 @@ class PresentationManager:
                 future, _, _ = self.queue.get_nowait()
             except Empty:
                 return
-            if not future.done():
+            try:
                 future.set_exception(RuntimeError('演示控制服务已停止。'))
+            except InvalidStateError:
+                pass
 
     def close(self):
-        self.stopping.set()
-        self.reject_pending()
+        with self.lifecycle_lock:
+            self.stopping.set()
+            self.reject_pending()
         self.thread.join(timeout=1)
 
     def documents(self):

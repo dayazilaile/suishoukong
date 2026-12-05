@@ -33,6 +33,7 @@ class RemoteServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != 'nt'
 
     def __init__(self, address, controller, shared_root=None, presentation_factory=PresentationManager):
+        self._closing = False
         files = SharedFiles(shared_root)
         if ':' in address[0]:
             self.address_family = socket.AF_INET6
@@ -60,14 +61,20 @@ class RemoteServer(ThreadingHTTPServer):
     @property
     def presentations(self):
         with self.desktop_lock:
+            if self._closing:
+                raise RuntimeError('遥控服务已停止。')
             if self._presentations is None:
                 self._presentations = self.presentation_factory(self.controller)
             return self._presentations
 
     def server_close(self):
-        presentations = getattr(self, '_presentations', None)
-        if presentations is not None:
-            presentations.close()
+        lock = getattr(self, 'desktop_lock', None)
+        if lock is not None:
+            with lock:
+                self._closing = True
+                presentations = self._presentations
+            if presentations is not None:
+                presentations.close()
         super().server_close()
 
     def server_bind(self):
