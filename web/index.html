@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#101315">
+<title>随手控 · 电脑遥控器</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
+</head>
+<body><div class="shell">
+<header><a class="brand" href="/" aria-label="随手控首页"><span class="brand-icon">⌁</span>随手控<span class="brand-en">REMOTE</span></a><span class="connection" id="connection"><i></i><span id="connection-text">等待配对</span></span></header>
+<main>
+<section id="pair-screen" class="pair-screen">
+<span class="eyebrow">你的电脑，触手可及</span><h1>把控制权<br>放在手边<span class="accent">。</span></h1><p class="intro">演示翻页、切换窗口、控制音乐。<br>手机和另一台电脑，都能成为你的遥控器。</p>
+<form id="pair-form" class="pair-card"><label for="code">连接这台电脑</label><p>输入被控电脑终端里显示的 8 位配对码</p><input id="code" name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" minlength="8" autocomplete="off" required placeholder="00000000" aria-describedby="pair-error"><button class="primary" type="submit" id="pair-button">配对并连接 <span aria-hidden="true">↗</span></button><p id="pair-error" class="error" role="alert"></p></form>
+<p class="network-note">请让两台设备接入可互访的局域网 · <a class="nav-link" href="/devices">查找其他电脑 ↗</a></p>
+</section>
+<section id="remote-screen" hidden>
+<div class="heading"><div><span class="eyebrow">一切，就在掌间</span><h1>掌控此刻<span class="accent">。</span></h1><p class="computer"><span id="computer-name"></span> <span>· Windows</span></p></div><button id="disconnect" class="text-button">断开连接 ↗</button></div>
+<div class="dashboard">
+<section class="panel presentation"><div class="panel-heading"><div><span class="section-icon">▣</span><h2>演示与翻页</h2></div><span class="tag">PAGE</span></div><p class="description">控制当前活动窗口中的幻灯片或文档</p>
+<div class="page-controls"><button data-action="page_previous" class="page-button"><span class="arrow">←</span><span>上一页<small>PAGE UP</small></span></button><button data-action="page_next" class="page-button next"><span class="arrow">→</span><span>下一页<small>PAGE DOWN</small></span></button></div>
+<div class="presentation-actions"><button data-action="present_start">▷ <span>开始放映</span><kbd>F5</kbd></button><button data-action="present_exit">↙ <span>退出放映</span><kbd>ESC</kbd></button></div></section>
+<section class="panel music"><div class="panel-heading"><div><span class="section-icon">♫</span><h2>音乐控制</h2></div><span class="tag">MEDIA</span></div><p class="description">向电脑发送系统媒体按键</p><div class="music-art" aria-hidden="true"><div class="record"><div></div></div></div>
+<div class="media-controls"><button data-action="track_previous" class="media-side" aria-label="上一曲">Ⅰ◀</button><button data-action="play_pause" class="play" aria-label="播放或暂停">Ⅱ / ▷</button><button data-action="track_next" class="media-side" aria-label="下一曲">▶Ⅰ</button></div>
+<div class="volume-controls"><button data-action="volume_down" aria-label="降低音量">− <span>音量</span></button><button data-action="mute" aria-label="静音或取消静音">静音 / 恢复</button><button data-action="volume_up" aria-label="提高音量"><span>音量</span> +</button></div></section>
+<section class="panel windows"><div class="panel-heading"><div><span class="section-icon">▤</span><h2>窗口切换</h2></div><button id="refresh" class="text-button">刷新 ↻</button></div><div class="window-shortcuts"><button data-action="window_previous">← 上一个窗口</button><button data-action="window_next">下一个窗口 →</button></div><div id="window-list" class="window-list" aria-live="polite"></div><p class="window-note">点击窗口名称将其切到前台</p></section>
+</div><div class="bottom-note"><span class="small-dot"></span>翻页与放映操作作用于被控电脑的当前窗口<span class="session-note">连接在 12 小时后到期</span></div>
+</section>
+</main><footer><span>随手控 <span class="muted">/ 局域网遥控器</span></span><span>让操作，少一点距离。</span></footer>
+</div><div id="toast" role="status" hidden></div></body></html>
