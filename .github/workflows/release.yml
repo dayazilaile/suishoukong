@@ -29,7 +29,7 @@ jobs:
           }
           exit $result
       - name: Build desktop application
-        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name Suishoukong --collect-submodules zeroconf --collect-submodules ifaddr --add-data "web;web" --add-data "VERSION;." desktop.py
+        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name Suishoukong --collect-submodules zeroconf --collect-submodules ifaddr --collect-submodules pystray --collect-submodules win32com.client --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32timezone --add-data "web;web" --add-data "VERSION;." desktop.py
       - name: Check packaged application
         shell: pwsh
         run: |

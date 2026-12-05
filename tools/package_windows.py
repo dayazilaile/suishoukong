@@ -40,9 +40,10 @@ def package_standalone():
 1. 完整解压后双击 Suishoukong.exe。
 2. 点击“启动随手控”，窗口显示 8 位配对码。
 3. 手机安装随手控安卓客户端，搜索并选择电脑，输入配对码。
-4. 即可切换窗口、翻页和控制音乐。另一台电脑也可通过连接页面操作。
+4. 即可切换或关闭窗口、选择演示文稿并预览相邻页、翻页和控制音乐。
+5. 在电脑端选择共享文件夹后，控制端可浏览并打开其中的文件。
 
-端口默认 8765，运行期间保持随手控窗口开启。
+端口默认 8765，关闭或最小化窗口会收起到系统托盘，右键托盘图标可打开或退出。
 包内已包含运行环境，请保留 _internal 文件夹。
 Windows 防火墙提示时允许专用网络通信。
 需要两端所在的网络允许设备互访。
@@ -101,7 +102,7 @@ def main():
     wheels.mkdir(exist_ok=True)
     subprocess.run([sys.executable, '-m', 'pip', 'download', '--dest', str(wheels),
                     '--platform', 'win_amd64', '--python-version', '312', '--implementation', 'cp',
-                    '--abi', 'cp312', '--abi', 'abi3', '--only-binary=:all:', '-r', str(ROOT / 'requirements.txt')], check=True)
+                    '--abi', 'cp312', '--abi', 'abi3', '--only-binary=:all:', '-r', str(ROOT / 'requirements.txt'), 'pystray==0.19.5', 'pywin32==311'], check=True)
     site = runtime / 'Lib' / 'site-packages'
     site.mkdir(parents=True, exist_ok=True)
     for path in wheels.glob('*.whl'):
@@ -115,7 +116,7 @@ def main():
                         raise RuntimeError(f'Wheel RECORD mismatch in {path.name}')
             safe_extract(source, site)
     for name in ['server.py', 'controller.py', 'network.py', 'app_version.py', 'VERSION', 'README.md', 'requirements.txt',
-                 'start-windows.bat', 'control-windows.bat']:
+                 'start-windows.bat', 'control-windows.bat', 'presentations.py', 'shared_files.py']:
         data = (ROOT / name).read_bytes()
         if name.endswith('.bat'):
             data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')

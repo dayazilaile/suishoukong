@@ -4,6 +4,7 @@ import ctypes
 import http.client
 import json
 import os
+from queue import Empty, Queue
 from pathlib import Path
 import socket
 import sys
@@ -16,6 +17,8 @@ from app_version import VERSION
 from controller import WindowsController
 from network import Advertiser, addresses
 from server import RemoteServer
+from shared_files import SharedFiles
+from tray import TrayIcon
 
 
 def data_directory():
@@ -33,13 +36,13 @@ def validate_port(value):
     return port
 
 
-def save_port(path, port):
+def save_port(path, port, shared_folder=''):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as output:
             temporary = Path(output.name)
-            json.dump({'port': port}, output)
+            json.dump({'port': port, 'shared_folder': shared_folder}, output)
             output.flush()
             os.fsync(output.fileno())
         os.replace(temporary, path)
@@ -50,7 +53,7 @@ def save_port(path, port):
 
 class RemoteWindow:
     def __init__(self, root, *, controller_factory=WindowsController, settings_path=None,
-                 port=None, control_only=False, advertise=True):
+                 port=None, control_only=False, advertise=True, tray_factory=TrayIcon):
         import tkinter as tk
         from tkinter import ttk
         self.root = root
@@ -61,17 +64,25 @@ class RemoteWindow:
         self.server = None
         self.thread = None
         self.advertiser = None
+        self.tray = None
+        self.tray_queue = Queue()
+        self.tray_job = None
+        self.disposed = False
+        shared_folder = ''
         default_port = 8766 if control_only else 8765
         self.status = tk.StringVar(value='启动后，手机可搜索这台电脑并输入配对码。')
         if port is None and self.settings_path.exists():
             try:
-                default_port = validate_port(json.loads(self.settings_path.read_text(encoding='utf-8'))['port'])
+                settings = json.loads(self.settings_path.read_text(encoding='utf-8'))
+                default_port = validate_port(settings['port'])
+                shared_folder = str(settings.get('shared_folder', ''))
             except (OSError, ValueError, KeyError, TypeError):
                 self.status.set('已使用默认端口，启动时会更新端口配置。')
+        self.folder_text = tk.StringVar(value=shared_folder)
         self.port_text = tk.StringVar(value=str(port if port is not None else default_port))
         self.pair_code = tk.StringVar(value='启动后显示')
         root.title(f'随手控 v{VERSION} · 局域网遥控器')
-        root.minsize(590, 470)
+        root.minsize(630, 560)
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.report_callback_exception = lambda kind, error, tb: report_error(
             error, ''.join(traceback.format_exception(kind, error, tb)))
@@ -100,8 +111,30 @@ class RemoteWindow:
         self.open_button.pack(side='left', padx=(0, 10))
         self.stop_button = ttk.Button(buttons, text='停止服务', command=self.stop_clicked, state='disabled')
         self.stop_button.pack(side='left')
-        ttk.Label(frame, text='手机打开随手控 → 选择电脑 → 输入配对码。运行期间保持此窗口开启。',
-                  wraplength=530, foreground='#666666').grid(row=8, column=0, columnspan=3, sticky='w', pady=(16, 0))
+        ttk.Label(frame, text='共享文件夹（由本机选择）').grid(row=8, column=0, columnspan=3, sticky='w', pady=(16, 6))
+        ttk.Entry(frame, textvariable=self.folder_text, state='readonly').grid(row=9, column=0, columnspan=2, sticky='ew')
+        folder_buttons = ttk.Frame(frame)
+        folder_buttons.grid(row=9, column=2, sticky='e')
+        ttk.Button(folder_buttons, text='选择文件夹', command=self.select_folder).pack(side='left')
+        ttk.Button(folder_buttons, text='取消共享', command=self.clear_folder).pack(side='left', padx=(6, 0))
+        ttk.Button(frame, text='隐藏到托盘', command=self.close).grid(row=10, column=0, sticky='w', pady=(14, 0))
+        ttk.Button(frame, text='退出随手控', command=self.request_exit).grid(row=10, column=2, sticky='e', pady=(14, 0))
+        self.background_note = ttk.Label(frame, text='手机选择电脑后输入配对码。关闭按钮会收起窗口，服务继续运行。',
+                                         wraplength=570, foreground='#666666')
+        self.background_note.grid(row=11, column=0, columnspan=3, sticky='w', pady=(14, 0))
+        root.bind('<Unmap>', self.minimized)
+        if sys.platform == 'win32' and tray_factory is not None:
+            try:
+                tray = tray_factory(self.tray_queue.put, VERSION)
+                if tray.start():
+                    self.tray = tray
+                else:
+                    tray.stop()
+            except Exception:
+                self.tray = None
+        if self.tray is None:
+            self.background_note.configure(text='关闭按钮会最小化并保持服务运行。通过“退出随手控”结束程序。')
+        self.tray_job = root.after(150, self.poll_tray)
         if control_only:
             self.pair_code.set('控制端模式')
             self.status.set('启动后打开查找页面，选择要控制的电脑。')
@@ -120,7 +153,7 @@ class RemoteWindow:
         host = '127.0.0.1' if self.control_only else ('::' if socket.has_dualstack_ipv6() else '0.0.0.0')
         server = RemoteServer((host, port), controller)
         try:
-            save_port(self.settings_path, port)
+            save_port(self.settings_path, port, self.folder_text.get())
         except OSError:
             server.server_close()
             raise
@@ -133,11 +166,16 @@ class RemoteWindow:
         self.server = server
         self.thread = thread
         warning = ''
+        if self.folder_text.get():
+            try:
+                server.set_shared_root(self.folder_text.get())
+            except (ValueError, OSError):
+                warning = '共享文件夹不可用，请重新选择。'
         if self.advertise and not self.control_only:
             self.advertiser = Advertiser(server)
             try:
                 self.advertiser.start()
-                warning = self.advertiser.warning
+                warning = ' '.join(filter(None, [warning, self.advertiser.warning]))
             except (OSError, ValueError) as error:
                 self.advertiser.close()
                 self.advertiser = None
@@ -186,12 +224,71 @@ class RemoteWindow:
         self.stop()
         self.status.set('服务已停止，重新启动会生成新的配对码。')
 
+    def select_folder(self):
+        from tkinter import filedialog, messagebox
+        folder = filedialog.askdirectory(parent=self.root, title='选择允许控制端浏览和打开的文件夹')
+        if not folder:
+            return
+        try:
+            shared = SharedFiles(folder)
+            save_port(self.settings_path, validate_port(self.port_text.get()), str(shared.root))
+            if self.server is not None:
+                self.server.set_shared_root(shared.root)
+            self.folder_text.set(str(shared.root))
+        except (OSError, ValueError) as error:
+            messagebox.showerror('共享文件夹设置失败', str(error), parent=self.root)
+
+    def clear_folder(self):
+        from tkinter import messagebox
+        try:
+            save_port(self.settings_path, validate_port(self.port_text.get()), '')
+            if self.server is not None:
+                self.server.set_shared_root(None)
+            self.folder_text.set('')
+        except (OSError, ValueError) as error:
+            messagebox.showerror('共享设置失败', str(error), parent=self.root)
+
     def close(self):
+        if self.tray is not None:
+            self.root.withdraw()
+        else:
+            self.root.iconify()
+
+    def minimized(self, event):
+        if event.widget == self.root and self.tray is not None and self.root.state() == 'iconic':
+            self.root.withdraw()
+
+    def poll_tray(self):
+        if self.disposed:
+            return
+        try:
+            action = self.tray_queue.get_nowait()
+        except Empty:
+            action = None
+        if action == 'show':
+            self.root.deiconify()
+            self.root.lift()
+        elif action == 'exit':
+            self.request_exit()
+        if not self.disposed:
+            self.tray_job = self.root.after(150, self.poll_tray)
+
+    def request_exit(self):
         from tkinter import messagebox
         if self.server is not None and not messagebox.askyesno(
-                '关闭随手控', '关闭窗口会停止遥控服务，是否关闭？', parent=self.root):
+                '退出随手控', '退出会停止遥控服务，是否退出？', parent=self.root):
             return
+        self.dispose()
+
+    def dispose(self):
+        if self.disposed:
+            return
+        self.disposed = True
+        if self.tray_job is not None:
+            self.root.after_cancel(self.tray_job)
         self.stop()
+        if self.tray is not None:
+            self.tray.stop()
         self.root.destroy()
 
 
@@ -220,10 +317,12 @@ def packaged_check():
     with tempfile.TemporaryDirectory() as directory:
         root = tk.Tk()
         root.withdraw()
+        if sys.platform == 'win32':
+            TrayIcon(lambda _: None, VERSION)
         with socket.socket() as candidate:
             candidate.bind(('127.0.0.1', 0))
             port = candidate.getsockname()[1]
-        app = RemoteWindow(root, settings_path=Path(directory) / 'settings.json', port=port)
+        app = RemoteWindow(root, settings_path=Path(directory) / 'settings.json', port=port, tray_factory=None)
         try:
             app.start()
             connection = http.client.HTTPConnection('127.0.0.1', port, timeout=8)
@@ -245,13 +344,14 @@ def packaged_check():
             response = connection.getresponse()
             assert response.status == 200 and isinstance(json.loads(response.read())['windows'], list)
             connection.close()
+            office = app.server.presentations.call('state')
+            assert isinstance(office['documents'], list)
             assert app.pair_code.get() == app.server.code
             app.stop()
             app.start()
             assert app.server.server_port == port
         finally:
-            app.stop()
-            root.destroy()
+            app.dispose()
 
 
 def main():

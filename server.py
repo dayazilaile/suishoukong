@@ -14,11 +14,13 @@ import secrets
 import socket
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from app_version import VERSION
 from controller import ACTIONS, WindowsController
 from network import Advertiser, addresses, discover
+from presentations import PresentationManager
+from shared_files import SharedFiles
 import qrcode
 import qrcode.image.svg
 
@@ -30,11 +32,16 @@ class RemoteServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != 'nt'
 
-    def __init__(self, address, controller):
+    def __init__(self, address, controller, shared_root=None, presentation_factory=PresentationManager):
+        files = SharedFiles(shared_root)
         if ':' in address[0]:
             self.address_family = socket.AF_INET6
         super().__init__(address, Handler)
         self.controller = controller
+        self.file_lock = threading.RLock()
+        self.shared_files = files
+        self.presentation_factory = presentation_factory
+        self._presentations = None
         self.device_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, socket.gethostname() + str(uuid.getnode())))
         self.scan_lock = threading.Lock()
         self.scan_cache = []
@@ -43,7 +50,25 @@ class RemoteServer(ThreadingHTTPServer):
         self.sessions = {}
         self.attempts = {}
         self.lock = threading.Lock()
-        self.desktop_lock = threading.Lock()
+        self.desktop_lock = threading.RLock()
+
+    def set_shared_root(self, root):
+        files = SharedFiles(root)
+        with self.file_lock:
+            self.shared_files = files
+
+    @property
+    def presentations(self):
+        with self.desktop_lock:
+            if self._presentations is None:
+                self._presentations = self.presentation_factory(self.controller)
+            return self._presentations
+
+    def server_close(self):
+        presentations = getattr(self, '_presentations', None)
+        if presentations is not None:
+            presentations.close()
+        super().server_close()
 
     def server_bind(self):
         if os.name == 'nt':
@@ -134,6 +159,27 @@ class Handler(BaseHTTPRequestHandler):
 
             if not self.session():
                 return self.respond(401, {'error': '请先输入配对码。'})
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                if path == '/api/presentations':
+                    return self.respond(200, self.server.presentations.call('state', query.get('document', [''])[0]))
+                if path == '/api/slide.png':
+                    body = self.server.presentations.call('preview', query.get('document', [''])[0],
+                                                          int(query.get('slide', ['0'])[0]))
+                    self.send_response(200)
+                    self.headers_common('image/png', len(body))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if path == '/api/files':
+                    offset = int(query.get('offset', ['0'])[0])
+                    if offset < 0:
+                        raise ValueError('文件页码无效。')
+                    with self.server.file_lock:
+                        result = self.server.shared_files.list(query.get('path', [''])[0], offset)
+                    return self.respond(200, result)
+            except (ValueError, RuntimeError, OSError) as error:
+                return self.respond(409, {'error': str(error)})
             if path == '/api/status':
                 if self.server.controller is None:
                     return self.respond(409, {'error': '这是控制端，请从查找页面选择被控电脑。'})
@@ -169,12 +215,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {'error': '请求来源无效。'})
         try:
             length = int(self.headers.get('Content-Length', '0'))
-            if length < 1 or length > 2048:
+            if length < 1 or length > 131072:
                 raise ValueError()
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise ValueError()
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError, TimeoutError):
             return self.respond(400, {'error': '请求格式无效。'})
         path = urlsplit(self.path).path
         if path == '/api/pair':
@@ -190,6 +236,20 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.desktop_lock:
                 if self.server.controller is None:
                     return self.respond(409, {'error': '此设备运行在控制端模式。'})
+                if path == '/api/window/close' and isinstance(data.get('id'), str) and isinstance(data.get('fingerprint'), str):
+                    self.server.controller.close_window(data['id'], data['fingerprint'])
+                    return self.respond(200, {'ok': True})
+                if path == '/api/window/tab' and isinstance(data.get('id'), str) and data.get('direction') in ('previous', 'next'):
+                    self.server.controller.switch_tab(data['id'], data['direction'])
+                    return self.respond(200, {'ok': True})
+                if path == '/api/presentation/select' and isinstance(data.get('document'), str):
+                    return self.respond(200, self.server.presentations.call('select', data['document']))
+                if path == '/api/presentation/action' and isinstance(data.get('document'), str) and isinstance(data.get('action'), str):
+                    return self.respond(200, self.server.presentations.call('action', data['document'], data['action']))
+                if path == '/api/files/open' and isinstance(data.get('path'), str):
+                    with self.server.file_lock:
+                        self.server.shared_files.open(data['path'])
+                    return self.respond(200, {'ok': True})
                 if (path == '/api/action' and isinstance(data.get('action'), str)
                         and data['action'] in ACTIONS):
                     self.server.controller.press(data['action'])
@@ -198,7 +258,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     return self.respond(400, {'error': '不支持的操作。'})
             return self.respond(200, {'ok': True})
-        except (RuntimeError, ValueError) as error:
+        except (RuntimeError, ValueError, OSError) as error:
             return self.respond(409, {'error': str(error)})
 
     def pair(self, data):

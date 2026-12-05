@@ -1,5 +1,8 @@
 """Windows desktop operations. Imported safely on other platforms for server tests."""
 import ctypes
+import hashlib
+
+import psutil
 from ctypes import wintypes
 import sys
 
@@ -22,7 +25,13 @@ class WindowsController:
         self.user32.IsWindowVisible.argtypes = [wintypes.HWND]
         self.user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
         self.user32.GetWindow.restype = wintypes.HWND
+        self.user32.IsWindow.argtypes = [wintypes.HWND]
         self.user32.GetForegroundWindow.restype = wintypes.HWND
+        self.user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        self.user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        self.user32.PostMessageW.restype = wintypes.BOOL
+        self.user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        self.user32.GetAncestor.restype = wintypes.HWND
         self.user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
         self.user32.IsIconic.argtypes = [wintypes.HWND]
         self.user32.SetForegroundWindow.argtypes = [wintypes.HWND]
@@ -82,7 +91,15 @@ class WindowsController:
             if length:
                 title = ctypes.create_unicode_buffer(length + 1)
                 self.user32.GetWindowTextW(hwnd, title, length + 1)
-                result.append({'id': str(hwnd), 'title': title.value, 'active': hwnd == foreground})
+                pid = wintypes.DWORD()
+                self.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                try:
+                    process = psutil.Process(pid.value).name()
+                except psutil.Error:
+                    process = ''
+                fingerprint = hashlib.sha256(f'{hwnd}:{pid.value}:{title.value}'.encode()).hexdigest()
+                result.append({'id': str(hwnd), 'title': title.value, 'active': hwnd == foreground,
+                               'process': process, 'fingerprint': fingerprint})
             return True
 
         if not self.user32.EnumWindows(collect, 0):
@@ -92,7 +109,9 @@ class WindowsController:
     def activate(self, window_id):
         if window_id not in {window['id'] for window in self.windows()}:
             raise ValueError('窗口已关闭，请刷新窗口列表。')
-        hwnd = int(window_id)
+        self._focus_window(int(window_id))
+
+    def _focus_window(self, hwnd):
         if self.user32.IsIconic(hwnd):
             self.user32.ShowWindow(hwnd, 9)
         if self.user32.GetForegroundWindow() == hwnd:
@@ -101,3 +120,27 @@ class WindowsController:
         self._press_keys((0x12,))
         if not self.user32.SetForegroundWindow(hwnd):
             raise RuntimeError('Windows 阻止了窗口激活，请使用“切换窗口”，或在被控电脑上点击一次终端后重试。')
+
+    def close_window(self, window_id, fingerprint):
+        record = next((window for window in self.windows() if window['id'] == window_id), None)
+        if record is None or record['fingerprint'] != fingerprint:
+            raise ValueError('窗口已关闭或内容已变化，请刷新后再关闭。')
+        if not self.user32.PostMessageW(int(window_id), 0x0010, 0, 0):
+            raise RuntimeError('Windows 拒绝关闭此窗口，请检查目标程序权限。')
+
+    def switch_tab(self, window_id, direction):
+        if direction not in {'previous', 'next'}:
+            raise ValueError('标签页切换方向无效。')
+        record = next((window for window in self.windows() if window['id'] == window_id), None)
+        if record is None:
+            raise ValueError('窗口已关闭，请刷新。')
+        self.activate(window_id)
+        key = 0x75 if record['process'].lower() == 'powerpnt.exe' else 0x09
+        keys = (0x11, key) if direction == 'next' else (0x11, 0x10, key)
+        self._press_keys(keys)
+
+    def focus_office_window(self, hwnd):
+        root = self.user32.GetAncestor(hwnd, 2) or hwnd
+        if not self.user32.IsWindow(root):
+            raise ValueError('演示窗口已关闭。')
+        self._focus_window(root)

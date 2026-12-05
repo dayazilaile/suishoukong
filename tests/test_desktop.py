@@ -37,11 +37,10 @@ class DesktopTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.settings = Path(self.directory.name) / 'settings.json'
         self.app = RemoteWindow(self.root, controller_factory=DesktopController, settings_path=self.settings,
-                                advertise=False)
+                                advertise=False, tray_factory=None)
 
     def tearDown(self):
-        self.app.stop()
-        self.root.destroy()
+        self.app.dispose()
         self.directory.cleanup()
 
     def test_start_pair_stop_restart_and_saved_port(self):
@@ -66,10 +65,11 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.app.server.server_port, port)
         self.app.stop()
         self.assertEqual(json.loads(self.settings.read_text())['port'], port)
-        for widget in self.root.winfo_children():
-            widget.destroy()
+        self.app.dispose()
+        self.root = tk.Tk()
+        self.root.withdraw()
         self.app = RemoteWindow(self.root, controller_factory=DesktopController, settings_path=self.settings,
-                                advertise=False)
+                                advertise=False, tray_factory=None)
         self.assertEqual(self.app.port_text.get(), str(port))
 
     def test_invalid_port_has_visible_error(self):
@@ -88,3 +88,53 @@ class DesktopTests(unittest.TestCase):
                 self.app.start_button.invoke()
             self.assertIsNone(self.app.server)
             error.assert_called_once()
+
+class FakeTray:
+    def __init__(self, callback, version):
+        self.callback = callback
+        self.stopped = False
+
+    def start(self):
+        return True
+
+    def stop(self):
+        self.stopped = True
+
+
+class TrayBehaviorTests(unittest.TestCase):
+    def test_close_hides_and_keeps_service_alive(self):
+        import time
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest('Desktop tests require a display')
+        with tempfile.TemporaryDirectory() as directory:
+            with patch('desktop.sys.platform', 'win32'):
+                app = RemoteWindow(root, controller_factory=DesktopController,
+                                   settings_path=Path(directory) / 'settings.json',
+                                   advertise=False, tray_factory=FakeTray)
+            try:
+                with socket.socket() as candidate:
+                    candidate.bind(('127.0.0.1', 0))
+                    port = candidate.getsockname()[1]
+                app.port_text.set(str(port))
+                app.start()
+                root.update()
+                app.close()
+                self.assertEqual(root.state(), 'withdrawn')
+                self.assertIsNotNone(app.server)
+                connection = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
+                connection.request('GET', '/.well-known/suishoukong')
+                response = connection.getresponse()
+                response.read()
+                self.assertEqual(response.status, 200)
+                connection.close()
+                app.tray.callback('show')
+                deadline = time.monotonic() + 2
+                while root.state() == 'withdrawn' and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(0.01)
+                self.assertNotEqual(root.state(), 'withdrawn')
+            finally:
+                app.dispose()
+            self.assertTrue(app.tray.stopped)
