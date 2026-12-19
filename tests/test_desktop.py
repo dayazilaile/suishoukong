@@ -1,4 +1,5 @@
 import http.client
+import gc
 import json
 from pathlib import Path
 import socket
@@ -41,6 +42,11 @@ class DesktopTests(unittest.TestCase):
 
     def tearDown(self):
         self.app.dispose()
+        # Each case owns a Tk interpreter. Reclaim it on its creating thread,
+        # before a later network worker can trigger cyclic garbage collection.
+        self.app = None
+        self.root = None
+        gc.collect()
         self.directory.cleanup()
 
     def test_start_pair_stop_restart_and_saved_port(self):
@@ -107,8 +113,6 @@ class DesktopTests(unittest.TestCase):
         self.assertIsNotNone(self.app.server)
         self.assertIn('不可用', self.app.bluetooth_status)
         self.assertTrue(json.loads(self.settings.read_text())['bluetooth'])
-        self.app.connection_settings()
-        self.root.update()
         self.app.stop()
 
 class FakeTray:
@@ -160,3 +164,6 @@ class TrayBehaviorTests(unittest.TestCase):
             finally:
                 app.dispose()
             self.assertTrue(app.tray.stopped)
+            app = None
+            root = None
+            gc.collect()

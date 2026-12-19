@@ -61,7 +61,10 @@ class AddressTests(unittest.TestCase):
             connection.close()
         finally:
             server.shutdown(); server.server_close(); thread.join()
-        self.assertEqual(inspect_endpoint(url, allow_loopback=True)['kind'], 'refused')
+        # Winsock can report a closed port as a timeout rather than ECONNREFUSED.
+        closed = inspect_endpoint(url, allow_loopback=True)
+        self.assertFalse(closed['ok'])
+        self.assertIn(closed['kind'], ('refused', 'unreachable'))
 
     def test_invalid_tls_configuration_never_binds_port(self):
         with self.assertRaises(ValueError):
