@@ -19,6 +19,8 @@ from network import Advertiser, addresses
 from server import RemoteServer
 from shared_files import SharedFiles
 from tray import TrayIcon
+from bluetooth_link import BluetoothLink
+from connections import connection_report
 
 
 def data_directory():
@@ -36,13 +38,14 @@ def validate_port(value):
     return port
 
 
-def save_port(path, port, shared_folder=''):
+def save_port(path, port, shared_folder='', *, tls_cert='', tls_key='', bluetooth=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as output:
             temporary = Path(output.name)
-            json.dump({'port': port, 'shared_folder': shared_folder}, output)
+            json.dump({'port': port, 'shared_folder': shared_folder, 'tls_cert': tls_cert,
+                       'tls_key': tls_key, 'bluetooth': bool(bluetooth)}, output)
             output.flush()
             os.fsync(output.fileno())
         os.replace(temporary, path)
@@ -53,7 +56,8 @@ def save_port(path, port, shared_folder=''):
 
 class RemoteWindow:
     def __init__(self, root, *, controller_factory=WindowsController, settings_path=None,
-                 port=None, control_only=False, advertise=True, tray_factory=TrayIcon):
+                 port=None, control_only=False, advertise=True, tray_factory=TrayIcon,
+                 bluetooth_factory=BluetoothLink):
         import tkinter as tk
         from tkinter import ttk
         self.root = root
@@ -64,11 +68,15 @@ class RemoteWindow:
         self.server = None
         self.thread = None
         self.advertiser = None
+        self.bluetooth_link = None
+        self.bluetooth_factory = bluetooth_factory
+        self.bluetooth_status = '未启用'
         self.tray = None
         self.tray_queue = Queue()
         self.tray_job = None
         self.disposed = False
         shared_folder = ''
+        settings = {}
         default_port = 8766 if control_only else 8765
         self.status = tk.StringVar(value='启动后，手机可搜索这台电脑并输入配对码。')
         if port is None and self.settings_path.exists():
@@ -77,8 +85,12 @@ class RemoteWindow:
                 default_port = validate_port(settings['port'])
                 shared_folder = str(settings.get('shared_folder', ''))
             except (OSError, ValueError, KeyError, TypeError):
+                settings = {}
                 self.status.set('已使用默认端口，启动时会更新端口配置。')
         self.folder_text = tk.StringVar(value=shared_folder)
+        self.tls_cert = tk.StringVar(value=str(settings.get('tls_cert', '')))
+        self.tls_key = tk.StringVar(value=str(settings.get('tls_key', '')))
+        self.bluetooth_enabled = tk.BooleanVar(value=settings.get('bluetooth') is True)
         self.port_text = tk.StringVar(value=str(port if port is not None else default_port))
         self.pair_code = tk.StringVar(value='启动后显示')
         root.title(f'随手控 v{VERSION} · 局域网遥控器')
@@ -111,6 +123,7 @@ class RemoteWindow:
         self.open_button.pack(side='left', padx=(0, 10))
         self.stop_button = ttk.Button(buttons, text='停止服务', command=self.stop_clicked, state='disabled')
         self.stop_button.pack(side='left')
+        ttk.Button(buttons, text='连接设置与诊断', command=self.connection_settings).pack(side='left', padx=(10, 0))
         ttk.Label(frame, text='共享文件夹（由本机选择）').grid(row=8, column=0, columnspan=3, sticky='w', pady=(16, 6))
         ttk.Entry(frame, textvariable=self.folder_text, state='readonly').grid(row=9, column=0, columnspan=2, sticky='ew')
         folder_buttons = ttk.Frame(frame)
@@ -151,9 +164,9 @@ class RemoteWindow:
         port = validate_port(self.port_text.get())
         controller = None if self.control_only else self.controller_factory()
         host = '127.0.0.1' if self.control_only else ('::' if socket.has_dualstack_ipv6() else '0.0.0.0')
-        server = RemoteServer((host, port), controller)
+        server = RemoteServer((host, port), controller, tls_cert=self.tls_cert.get(), tls_key=self.tls_key.get())
         try:
-            save_port(self.settings_path, port, self.folder_text.get())
+            self.persist_settings(port)
         except OSError:
             server.server_close()
             raise
@@ -166,11 +179,25 @@ class RemoteWindow:
         self.server = server
         self.thread = thread
         warning = ''
+        if self.bluetooth_enabled.get() and not self.control_only:
+            try:
+                self.bluetooth_link = self.bluetooth_factory(server)
+                self.bluetooth_link.start()
+                self.bluetooth_status = '运行中，手机需先在系统蓝牙设置中配对'
+            except (OSError, RuntimeError) as error:
+                self.bluetooth_status = f'蓝牙不可用：{error}。网络服务继续运行。'
+                warning = self.bluetooth_status
+                if self.bluetooth_link:
+                    self.bluetooth_link.close()
+                    self.bluetooth_link = None
+        else:
+            self.bluetooth_status = '未启用'
+        server.bluetooth_status = self.bluetooth_status
         if self.folder_text.get():
             try:
                 server.set_shared_root(self.folder_text.get())
             except (ValueError, OSError):
-                warning = '共享文件夹不可用，请重新选择。'
+                warning = ' '.join(filter(None, [warning, '共享文件夹不可用，请重新选择。']))
         if self.advertise and not self.control_only:
             self.advertiser = Advertiser(server)
             try:
@@ -182,7 +209,7 @@ class RemoteWindow:
                 warning = f'自动发现暂不可用，可通过连接地址访问。{error}'
         self.pair_code.set('控制端模式' if self.control_only else server.code)
         self.status.set(warning or ('控制端已启动，点击连接页面查找电脑。' if self.control_only else '运行中，手机随手控可搜索这台电脑。'))
-        self.set_addresses('\n'.join(addresses(server.server_port)))
+        self.set_addresses('\n'.join(addresses(server.server_port, server.scheme)))
         self.port_entry.configure(state='disabled')
         self.start_button.configure(state='disabled')
         self.stop_button.configure(state='normal')
@@ -201,9 +228,90 @@ class RemoteWindow:
 
     def open_page(self):
         if self.server is not None:
-            webbrowser.open(f'http://127.0.0.1:{self.server.server_port}/devices')
+            webbrowser.open(f'{self.server.scheme}://127.0.0.1:{self.server.server_port}/devices')
+
+    def persist_settings(self, port=None):
+        save_port(self.settings_path, port or validate_port(self.port_text.get()), self.folder_text.get(),
+                  tls_cert=self.tls_cert.get(), tls_key=self.tls_key.get(), bluetooth=self.bluetooth_enabled.get())
+
+    def connection_settings(self):
+        import tkinter as tk
+        from tkinter import ttk, filedialog, messagebox
+        dialog = tk.Toplevel(self.root)
+        dialog.title('随手控 · 连接设置与诊断')
+        dialog.geometry('790x700')
+        panel = ttk.Frame(dialog, padding=16)
+        panel.pack(fill='both', expand=True)
+        panel.columnconfigure(1, weight=1)
+        panel.rowconfigure(8, weight=1)
+        cert, key = tk.StringVar(value=self.tls_cert.get()), tk.StringVar(value=self.tls_key.get())
+        bluetooth = tk.BooleanVar(value=self.bluetooth_enabled.get())
+        state = 'disabled' if self.server else 'normal'
+        ttk.Label(panel, text='有线 / Wi-Fi / 热点 / USB / 蓝牙 PAN 使用已有的 IP 网络。\n'
+                             '无 IP 网络时可启用 RFCOMM 蓝牙直连，但两端都需要蓝牙硬件。',
+                  wraplength=740).grid(row=0, column=0, columnspan=3, sticky='w', pady=(0, 12))
+        ttk.Checkbutton(panel, text='启用蓝牙直连（实验性，需要系统配对）', variable=bluetooth,
+                        state=state).grid(row=1, column=0, columnspan=3, sticky='w')
+        def choose(variable):
+            filename = filedialog.askopenfilename(parent=dialog, title='选择 PEM 文件',
+                                                 filetypes=[('PEM 证书或私钥', '*.pem *.crt *.key'), ('全部文件', '*.*')])
+            if filename:
+                variable.set(filename)
+        for row, label, variable in [(2, 'HTTPS 证书链', cert), (3, 'HTTPS 私钥', key)]:
+            ttk.Label(panel, text=label).grid(row=row, column=0, sticky='w', pady=4)
+            ttk.Entry(panel, textvariable=variable, state=state).grid(row=row, column=1, sticky='ew', padx=8)
+            ttk.Button(panel, text='选择', state=state, command=lambda value=variable: choose(value)).grid(row=row, column=2)
+        ttk.Label(panel, text='HTTPS 可选，留空使用局域网 HTTP。证书必须受客户端信任并覆盖访问地址。\n'
+                             '修改以上设置需先停止服务。学校网络隔离、NAT 和认证不会由本程序自动绕过。',
+                  wraplength=740).grid(row=4, column=0, columnspan=3, sticky='w', pady=10)
+        def save():
+            if bool(cert.get()) != bool(key.get()):
+                messagebox.showerror('连接设置', 'HTTPS 证书链与私钥需要同时设置，或同时留空。', parent=dialog)
+                return
+            try:
+                save_port(self.settings_path, validate_port(self.port_text.get()), self.folder_text.get(),
+                          tls_cert=cert.get(), tls_key=key.get(), bluetooth=bluetooth.get())
+            except (OSError, ValueError) as error:
+                messagebox.showerror('设置保存失败', str(error), parent=dialog)
+                return
+            self.tls_cert.set(cert.get())
+            self.tls_key.set(key.get())
+            self.bluetooth_enabled.set(bluetooth.get())
+            self.status.set('连接设置已保存，下次启动服务时生效。')
+            dialog.destroy()
+        ttk.Button(panel, text='保存连接设置', state=state, command=save).grid(row=5, column=0, columnspan=3, sticky='w')
+        ttk.Label(panel, text='本机网络信息（不能替代手机到电脑的可达性验证）').grid(
+            row=7, column=0, columnspan=3, sticky='w', pady=(18, 6))
+        report_box = tk.Text(panel, wrap='word', height=15)
+        report_box.grid(row=8, column=0, columnspan=3, sticky='nsew')
+        try:
+            report = connection_report(self.server.server_port if self.server else validate_port(self.port_text.get()),
+                                       self.server.scheme if self.server else ('https' if cert.get() else 'http'),
+                                       self.bluetooth_status)
+            lines = ['蓝牙：' + report['bluetooth'], '']
+            for item in report['adapters']:
+                lines += [item['interface'] + ' · ' + item['scope'], item['url'], '']
+            lines += report['notes']
+            report_box.insert('1.0', '\n'.join(lines))
+        except (OSError, ValueError) as error:
+            report_box.insert('1.0', '读取网络信息失败：' + str(error))
+        report_box.configure(state='disabled')
+        if sys.platform == 'win32':
+            buttons = ttk.Frame(panel)
+            buttons.grid(row=9, column=0, columnspan=3, sticky='w', pady=(10, 0))
+            def open_setting(name):
+                try:
+                    os.startfile('ms-settings:' + name)
+                except OSError as error:
+                    messagebox.showerror('Windows 设置', str(error), parent=dialog)
+            for label, name in [('网络设置', 'network-status'), ('蓝牙设置', 'bluetooth'), ('手机热点设置', 'network-mobilehotspot')]:
+                ttk.Button(buttons, text=label, command=lambda setting=name: open_setting(setting)).pack(side='left', padx=(0, 8))
 
     def stop(self):
+        if self.bluetooth_link is not None:
+            self.bluetooth_link.close()
+            self.bluetooth_link = None
+        self.bluetooth_status = '未启用'
         if self.advertiser is not None:
             self.advertiser.close()
             self.advertiser = None
@@ -231,7 +339,8 @@ class RemoteWindow:
             return
         try:
             shared = SharedFiles(folder)
-            save_port(self.settings_path, validate_port(self.port_text.get()), str(shared.root))
+            save_port(self.settings_path, validate_port(self.port_text.get()), str(shared.root),
+                      tls_cert=self.tls_cert.get(), tls_key=self.tls_key.get(), bluetooth=self.bluetooth_enabled.get())
             if self.server is not None:
                 self.server.set_shared_root(shared.root)
             self.folder_text.set(str(shared.root))
@@ -241,7 +350,8 @@ class RemoteWindow:
     def clear_folder(self):
         from tkinter import messagebox
         try:
-            save_port(self.settings_path, validate_port(self.port_text.get()), '')
+            save_port(self.settings_path, validate_port(self.port_text.get()), '',
+                      tls_cert=self.tls_cert.get(), tls_key=self.tls_key.get(), bluetooth=self.bluetooth_enabled.get())
             if self.server is not None:
                 self.server.set_shared_root(None)
             self.folder_text.set('')

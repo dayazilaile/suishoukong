@@ -3,6 +3,7 @@
 Requires a Java 17+ runtime and keytool. SDK downloads retain repository checksum checks.
 """
 import hashlib
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -45,6 +46,13 @@ def run(*args):
 
 
 def main():
+    parser = argparse.ArgumentParser(description='Build and sign the Suishoukong Android client')
+    parser.add_argument('--keystore', type=Path, help='Use an existing signing keystore')
+    parser.add_argument('--new-development-key', action='store_true', help='Explicitly allow a new development signing identity')
+    args = parser.parse_args()
+    key = args.keystore or CACHE / 'development.p12'
+    if not key.is_file() and not args.new_development_key:
+        parser.error('Signing key missing. Restore the original keystore, or explicitly use --new-development-key. A new key cannot update an APK signed with the previous key.')
     version = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
     major, minor, patch = map(int, version.split('.'))
     version_code = major * 1000000 + minor * 1000 + patch
@@ -91,8 +99,9 @@ def main():
         archive.write(dex / 'classes.dex', 'classes.dex')
     aligned = BUILD / 'aligned.apk'
     run(build_tools / 'zipalign', '-f', '4', unsigned, aligned)
-    key = CACHE / 'development.p12'
     if not key.exists():
+        key.parent.mkdir(parents=True, exist_ok=True)
+        print('Creating a NEW development signing identity. Previous installations may require uninstalling before installing this APK.', flush=True)
         run('keytool', '-genkeypair', '-keystore', key, '-storepass', 'android', '-keypass', 'android',
             '-alias', 'development', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '3650',
             '-dname', 'CN=Suishoukong Development')

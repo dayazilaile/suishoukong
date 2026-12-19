@@ -42,11 +42,15 @@ def package_standalone():
 3. 手机安装随手控安卓客户端，搜索并选择电脑，输入配对码。
 4. 即可切换或关闭窗口、选择演示文稿并预览相邻页、翻页和控制音乐。
 5. 在电脑端选择共享文件夹后，控制端可浏览并打开其中的文件。
+6. 电脑“连接设置与诊断”可查看网卡地址、启用实验性蓝牙直连，或设置可选的 HTTPS 证书。
+7. 蓝牙控制需双方有蓝牙硬件、先完成系统配对，再在安卓客户端选择“蓝牙直连”。
 
 端口默认 8765，关闭或最小化窗口会收起到系统托盘，右键托盘图标可打开或退出。
 包内已包含运行环境，请保留 _internal 文件夹。
 Windows 防火墙提示时允许专用网络通信。
 需要两端所在的网络允许设备互访。
+可路由的不同网段可手动填写 IP 或域名；网络完全隔离时无法单靠扫描直连。
+HTTPS 证书需受手机信任并覆盖访问地址。本软件不提供中继或自动开放公网端口。
 """
     with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as output:
         for path in directory.rglob('*'):
@@ -116,7 +120,8 @@ def main():
                         raise RuntimeError(f'Wheel RECORD mismatch in {path.name}')
             safe_extract(source, site)
     for name in ['server.py', 'controller.py', 'network.py', 'app_version.py', 'VERSION', 'README.md', 'requirements.txt',
-                 'start-windows.bat', 'control-windows.bat', 'presentations.py', 'shared_files.py']:
+                 'start-windows.bat', 'control-windows.bat', 'presentations.py', 'shared_files.py',
+                 'connections.py', 'bluetooth_link.py']:
         data = (ROOT / name).read_bytes()
         if name.endswith('.bat'):
             data = data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')

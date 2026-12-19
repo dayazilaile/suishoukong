@@ -9,6 +9,13 @@
   font-family:Inter,"Segoe UI","Microsoft YaHei",sans-serif
 }
 
+.direct-panel,.connection-help { margin:24px 0 }
+.direct-form { display:grid;gap:12px }
+.direct-form input { min-width:0;width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:14px }
+.direct-form button { padding:14px }
+#connection-report,#addresses { overflow-wrap:anywhere }
+#qr-address { max-width:100% }
+
 
 * {
   box-sizing:border-box

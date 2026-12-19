@@ -12,6 +12,8 @@ import json
 from pathlib import Path
 import secrets
 import socket
+import ssl
+import ipaddress
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -21,6 +23,7 @@ from controller import ACTIONS, WindowsController
 from network import Advertiser, addresses, discover
 from presentations import PresentationManager
 from shared_files import SharedFiles
+from connections import connection_report, inspect_endpoint
 import qrcode
 import qrcode.image.svg
 
@@ -32,8 +35,19 @@ class RemoteServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != 'nt'
 
-    def __init__(self, address, controller, shared_root=None, presentation_factory=PresentationManager):
+    def __init__(self, address, controller, shared_root=None, presentation_factory=PresentationManager,
+                 tls_cert='', tls_key=''):
         self._closing = False
+        self.tls = None
+        self.scheme = 'http'
+        self.bluetooth_status = '未启用'
+        if bool(tls_cert) != bool(tls_key):
+            raise ValueError('HTTPS 需要同时选择 PEM 证书链与 PEM 私钥。')
+        if tls_cert:
+            self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.tls.minimum_version = ssl.TLSVersion.TLSv1_2
+            self.tls.load_cert_chain(tls_cert, tls_key, password=lambda: '')
+            self.scheme = 'https'
         files = SharedFiles(shared_root)
         if ':' in address[0]:
             self.address_family = socket.AF_INET6
@@ -84,11 +98,22 @@ class RemoteServer(ThreadingHTTPServer):
             self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
         super().server_bind()
 
+    def get_request(self):
+        connection, address = super().get_request()
+        if self.tls:
+            try:
+                connection.settimeout(5)
+                connection = self.tls.wrap_socket(connection, server_side=True)
+            except (OSError, ValueError):
+                connection.close()
+                raise
+        return connection, address
+
     def identity(self):
         return {'service': 'suishoukong', 'version': 1, 'app_version': VERSION, 'id': self.device_id,
                 'name': socket.gethostname(), 'port': self.server_port,
                 'controllable': self.controller is not None,
-                'urls': addresses(self.server_port)}
+                'scheme': self.scheme, 'urls': addresses(self.server_port, self.scheme)}
 
     def nearby(self):
         with self.scan_lock:
@@ -148,12 +173,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200, {'devices': self.server.nearby()})
         if path == '/api/addresses':
             return self.respond(200, self.server.identity())
+        if path == '/api/connections':
+            return self.respond(200, connection_report(self.server.server_port, self.server.scheme,
+                                                       self.server.bluetooth_status))
         if path == '/connect.svg':
-            candidates = [url for url in addresses(self.server.server_port)
+            candidates = [url for url in addresses(self.server.server_port, self.server.scheme)
                           if '127.0.0.1' not in url and '[::1]' not in url]
             if not candidates:
                 return self.respond(409, {'error': '尚未检测到网络连接。'})
-            image = qrcode.make(candidates[0], image_factory=qrcode.image.svg.SvgPathImage)
+            requested = parse_qs(urlsplit(self.path).query).get('address', [candidates[0]])[0]
+            if requested not in candidates:
+                return self.respond(400, {'error': '请选择此电脑当前公布的网络地址。'})
+            image = qrcode.make(requested, image_factory=qrcode.image.svg.SvgPathImage)
             output = io.BytesIO()
             image.save(output)
             body = output.getvalue()
@@ -218,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get('Origin')
         if (self.headers.get('X-Remote-Request') != '1'
                 or self.headers.get('Content-Type', '').split(';')[0] != 'application/json'
-                or (origin and origin != 'http://' + self.headers.get('Host', ''))):
+                or (origin and origin != self.server.scheme + '://' + self.headers.get('Host', ''))):
             return self.respond(403, {'error': '请求来源无效。'})
         try:
             length = int(self.headers.get('Content-Length', '0'))
@@ -230,6 +261,19 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError, RecursionError, TimeoutError):
             return self.respond(400, {'error': '请求格式无效。'})
         path = urlsplit(self.path).path
+        if path == '/api/connect':
+            # A controller page must not turn a remotely accessible host into a scanner.
+            try:
+                local = ipaddress.ip_address(self.client_address[0]).is_loopback
+                mapped = getattr(ipaddress.ip_address(self.client_address[0]), 'ipv4_mapped', None)
+                local = local or bool(mapped and mapped.is_loopback)
+            except ValueError:
+                local = False
+            if not local:
+                return self.respond(403, {'error': '地址检测只能在本机控制页面使用；手机请使用安卓客户端补充地址。'})
+            if not isinstance(data.get('url'), str):
+                return self.respond(400, {'error': '请输入电脑地址。'})
+            return self.respond(200, inspect_endpoint(data['url']))
         if path == '/api/pair':
             return self.pair(data)
         token = self.session()
@@ -290,7 +334,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(429, {'error': '连接数量已满，请重启服务后再试。'})
             token = secrets.token_urlsafe(32)
             self.server.sessions[token] = {'expires': now + SESSION_TTL}
-        self.respond(200, {'ok': True}, f'remote_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL}')
+        secure = '; Secure' if self.server.scheme == 'https' else ''
+        self.respond(200, {'ok': True}, f'remote_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL}{secure}')
 
 
 
@@ -299,13 +344,27 @@ def main():
     parser = argparse.ArgumentParser(description='Windows 局域网遥控器')
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--control', action='store_true', help='只查找并控制其他电脑')
+    parser.add_argument('--tls-cert', default='', help='HTTPS PEM 证书链')
+    parser.add_argument('--tls-key', default='', help='HTTPS PEM 私钥')
+    parser.add_argument('--bluetooth', action='store_true', help='启用需要系统配对与加密的 Windows 蓝牙直连')
     args = parser.parse_args()
     try:
         host = '127.0.0.1' if args.control else ('::' if socket.has_dualstack_ipv6() else '0.0.0.0')
-        server = RemoteServer((host, args.port), None if args.control else WindowsController())
-    except (RuntimeError, OSError) as error:
+        server = RemoteServer((host, args.port), None if args.control else WindowsController(),
+                              tls_cert=args.tls_cert, tls_key=args.tls_key)
+    except (RuntimeError, OSError, ValueError) as error:
         parser.exit(1, f'{error}\n')
     advertiser = None
+    bluetooth = None
+    if args.bluetooth and not args.control:
+        from bluetooth_link import BluetoothLink
+        try:
+            bluetooth = BluetoothLink(server)
+            bluetooth.start()
+            server.bluetooth_status = '运行中，先在系统蓝牙设置中配对'
+        except (RuntimeError, OSError) as error:
+            server.bluetooth_status = f'不可用：{error}'
+        print('蓝牙直连：' + server.bluetooth_status, flush=True)
     if not args.control:
         advertiser = Advertiser(server)
         try:
@@ -315,9 +374,9 @@ def main():
         except OSError as error:
             print(f'自动发现暂不可用，仍可通过地址连接：{error}', flush=True)
     print('\n随手控已启动。局域网连接地址：', flush=True)
-    for address in addresses(server.server_port):
+    for address in addresses(server.server_port, server.scheme):
         print(f'  {address}', flush=True)
-    webbrowser.open(f'http://127.0.0.1:{server.server_port}/devices')
+    webbrowser.open(f'{server.scheme}://127.0.0.1:{server.server_port}/devices')
     print(f'\n配对码：{server.code}\n按 Ctrl+C 停止。重启会撤销所有连接并更换配对码。', flush=True)
     print('请仅在可信的私人网络使用，不要将此端口转发到公网。', flush=True)
     try:
@@ -327,6 +386,8 @@ def main():
     finally:
         if advertiser:
             advertiser.close()
+        if bluetooth:
+            bluetooth.close()
         server.server_close()
 
 

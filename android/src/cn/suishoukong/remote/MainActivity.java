@@ -66,6 +66,10 @@ public class MainActivity extends Activity {
     private volatile boolean destroyed;
     private volatile int generation;
     private String selectedId;
+    private String manualTarget;
+    private boolean manualSucceeded;
+    private String manualError;
+    private String tlsDeviceId;
 
     private static class Endpoint {
         String url;
@@ -89,6 +93,7 @@ public class MainActivity extends Activity {
             multicastLock.acquire();
         }
         autoId = getPreferences(MODE_PRIVATE).getString("lastDevice", null);
+        tlsDeviceId = getPreferences(MODE_PRIVATE).getString("httpsDevice", null);
         showDiscovery();
     }
 
@@ -133,6 +138,14 @@ public class MainActivity extends Activity {
         manual.setText("通过电脑地址补充查找");
         manual.setOnClickListener(v -> manualAddress());
         root.addView(manual);
+        Button bluetooth = new Button(this);
+        bluetooth.setText("蓝牙直连（已配对设备）");
+        bluetooth.setOnClickListener(v -> startActivity(new android.content.Intent(this, BluetoothActivity.class)));
+        root.addView(bluetooth);
+        Button help = new Button(this);
+        help.setText("连接诊断与帮助");
+        help.setOnClickListener(v -> connectionHelp());
+        root.addView(help);
         root.addView(text("电脑接入网线、Wi-Fi、手机热点或 USB 网络共享时，均会自动尝试可用路径。\n\n请在电脑上启动随手控，并允许专用网络通信。网络设备需允许两端互访。", 13, Color.GRAY));
         scroll.addView(root);
         setContentView(scroll);
@@ -144,7 +157,7 @@ public class MainActivity extends Activity {
         List<Network> result = new ArrayList<>();
         for (Network network : connectivity.getAllNetworks()) {
             NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(network);
-            if (capabilities != null && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) result.add(network);
+            if (capabilities != null) result.add(network);
         }
         // The default route also exposes hotspot and USB-tether downstream interfaces.
         result.add(null);
@@ -166,7 +179,12 @@ public class MainActivity extends Activity {
         };
         try { nsd.discoverServices(SERVICE, NsdManager.PROTOCOL_DNS_SD, discovery); }
         catch (RuntimeException ignored) { }
-        for (Network network : networks()) workers.execute(() -> scanUdp(network, scanGeneration));
+        for (Network network : networks()) {
+            NetworkCapabilities caps = network == null ? null : connectivity.getNetworkCapabilities(network);
+            if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                workers.execute(() -> scanUdp(network, scanGeneration));
+            }
+        }
         // Previously verified addresses can still work when multicast/broadcast is filtered.
         String saved = getPreferences(MODE_PRIVATE).getString("lastUrl", "");
         if (!saved.isEmpty()) probeAllNetworks(saved, autoId, scanGeneration);
@@ -195,7 +213,11 @@ public class MainActivity extends Activity {
             nsd.resolveService(next, new NsdManager.ResolveListener() {
                 public void onResolveFailed(NsdServiceInfo service, int code) { finished(); }
                 public void onServiceResolved(NsdServiceInfo service) {
-                    if (service.getHost() != null) probeAllNetworks(urlFor(service.getHost(), service.getPort()), null, scanGeneration);
+                    if (service.getHost() != null) {
+                        byte[] protocol = service.getAttributes().get("scheme");
+                        String scheme = protocol != null && "https".equals(new String(protocol, StandardCharsets.UTF_8)) ? "https" : "http";
+                        probeAllNetworks(urlFor(service.getHost(), service.getPort()).replaceFirst("^http:", scheme + ":"), null, scanGeneration);
+                    }
                     finished();
                 }
                 private void finished() {
@@ -271,7 +293,9 @@ public class MainActivity extends Activity {
                     int port = response.getInt("port");
                     if (port < 1 || port > 65535) continue;
                     String url = urlFor(packet.getAddress(), port);
-                    workers.execute(() -> probe(url, id, network, scanGeneration));
+                    if ("https".equals(response.optString("scheme"))) url = url.replaceFirst("^http:", "https:");
+                    final String candidateUrl = url;
+                    workers.execute(() -> probe(candidateUrl, id, network, scanGeneration));
                 } catch (java.net.SocketTimeoutException ignored) { }
                 catch (Exception ignored) { }
             }
@@ -285,9 +309,20 @@ public class MainActivity extends Activity {
     private boolean validUrl(String value) {
         try {
             URL url = new URL(value);
-            if (!"http".equals(url.getProtocol()) || url.getUserInfo() != null || url.getQuery() != null) return false;
+            if ((!"http".equals(url.getProtocol()) && !"https".equals(url.getProtocol()))
+                    || url.getUserInfo() != null || url.getQuery() != null || url.getRef() != null
+                    || (!url.getPath().isEmpty() && !"/".equals(url.getPath()))) return false;
             String host = url.getHost().replace("[", "").replace("]", "");
-            if (!host.matches("[0-9a-fA-F:.%]+(?:25)?[a-zA-Z0-9]*")) return false;
+            if (host.isEmpty() || host.length() > 253 || !host.matches("[a-zA-Z0-9:.%_-]+")) return false;
+            if (url.getPort() < -1 || url.getPort() == 0 || url.getPort() > 65535) return false;
+            // Resolve names on the selected Network in the background, not on the UI thread.
+            if (host.indexOf(':') < 0 && !host.matches("[0-9.]+")) {
+                if (host.equalsIgnoreCase("localhost")) return false;
+                for (String label : host.split("\\.", -1)) {
+                    if (!label.matches("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")) return false;
+                }
+                return true;
+            }
             InetAddress address = InetAddress.getByName(host.replace("%25", "%"));
             return !address.isAnyLocalAddress() && !address.isMulticastAddress() && !address.isLoopbackAddress();
         } catch (Exception error) { return false; }
@@ -299,10 +334,10 @@ public class MainActivity extends Activity {
         try {
             URL target = new URL(url + "/.well-known/suishoukong");
             connection = (HttpURLConnection) (network == null ? target.openConnection() : network.openConnection(target));
-            connection.setConnectTimeout(1000);
-            connection.setReadTimeout(1000);
+            connection.setConnectTimeout(2500);
+            connection.setReadTimeout(2000);
             connection.setInstanceFollowRedirects(false);
-            if (connection.getResponseCode() != 200) return;
+            if (connection.getResponseCode() != 200) throw new java.io.IOException("HTTP " + connection.getResponseCode());
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (InputStream input = connection.getInputStream()) {
                 byte[] block = new byte[1024];
@@ -318,21 +353,35 @@ public class MainActivity extends Activity {
             UUID.fromString(id);
             if (expectedId != null && !expectedId.equals(id)) return;
             String name = identity.optString("name", "电脑");
-            ui.post(() -> record(id, name, new Endpoint(url, network), scanGeneration));
+            ui.post(() -> {
+                if (generation == scanGeneration && url.equals(manualTarget)) manualSucceeded = true;
+                record(id, name, new Endpoint(url, network), scanGeneration);
+            });
             // Verify other addresses on the same advertised computer automatically.
             JSONArray urls = identity.optJSONArray("urls");
             if (urls != null && expectedId == null) {
                 for (int i = 0; i < Math.min(urls.length(), 16); i++) {
                     String candidate = urls.optString(i);
-                    if (!candidate.equals(url) && validUrl(candidate)) workers.execute(() -> probe(candidate, id, network, scanGeneration));
+                    if (!candidate.equals(url) && validUrl(candidate)
+                            && (!url.startsWith("https://") || candidate.startsWith("https://"))) {
+                        workers.execute(() -> probe(candidate, id, network, scanGeneration));
+                    }
                 }
             }
-        } catch (Exception ignored) { }
+        } catch (Exception error) {
+            final String message = error instanceof javax.net.ssl.SSLException ? "HTTPS 证书或 TLS 验证失败。请确认域名与受信任证书。" :
+                error instanceof java.net.UnknownHostException ? "域名无法解析。请检查 DNS 或改用电脑 IP。" :
+                error instanceof java.net.ConnectException ? "连接被拒绝或不可达。请检查电脑服务、端口和路由。" :
+                error instanceof java.net.SocketTimeoutException ? "连接超时。请检查网络隔离、防火墙和电脑服务。" :
+                "没有返回有效的随手控设备信息，请核对地址、协议与端口。";
+            ui.post(() -> { if (generation == scanGeneration && url.equals(manualTarget)) manualError = message; });
+        }
         finally { if (connection != null) connection.disconnect(); }
     }
 
     private void record(String id, String name, Endpoint endpoint, int scanGeneration) {
         if (destroyed || generation != scanGeneration) return;
+        if (id.equals(tlsDeviceId) && !endpoint.url.startsWith("https://")) return;
         Device device = devices.get(id);
         if (device == null) {
             if (devices.size() >= 64) return;
@@ -403,6 +452,10 @@ public class MainActivity extends Activity {
         connecting = false;
         autoId = null;
         selectedId = device.id;
+        if (endpoint.url.startsWith("https://")) {
+            tlsDeviceId = device.id;
+            getPreferences(MODE_PRIVATE).edit().putString("httpsDevice", device.id).apply();
+        }
         connectivity.bindProcessToNetwork(endpoint.network);
         getPreferences(MODE_PRIVATE).edit().putString("lastDevice", device.id).putString("lastUrl", endpoint.url).apply();
         web = new WebView(this);
@@ -436,17 +489,52 @@ public class MainActivity extends Activity {
 
     private void manualAddress() {
         EditText input = new EditText(this);
-        input.setHint("192.168.1.20:8765");
+        input.setHint("IP:8765 或 https://电脑域名:8765");
         input.setSingleLine(true);
         new AlertDialog.Builder(this).setTitle("补充电脑地址").setView(input)
             .setPositiveButton("查找", (dialog, which) -> {
                 String value = input.getText().toString().trim();
-                if (!value.startsWith("http://")) value = "http://" + value;
+                if (!value.contains("://")) value = "http://" + value;
                 value = value.replaceAll("/+$", "");
-                if (!validUrl(value)) { status.setText("请输入有效的电脑 IP 地址和端口。"); return; }
+                try {
+                    URL parsed = new URL(value);
+                    if (parsed.getPort() == -1 && "http".equals(parsed.getProtocol())) value += ":8765";
+                } catch (Exception ignored) { }
+                if (!validUrl(value)) { status.setText("请输入有效的电脑 IP、域名和端口。"); return; }
                 status.setText("正在验证电脑地址…");
-                probeAllNetworks(value, null, generation);
+                final String target = value;
+                final int current = generation;
+                manualTarget = target;
+                manualSucceeded = false;
+                manualError = null;
+                probeAllNetworks(target, null, current);
+                ui.postDelayed(() -> {
+                    if (generation == current && web == null && target.equals(manualTarget)) {
+                        status.setText(manualSucceeded ? "电脑地址验证成功，请在列表中选择电脑。" :
+                            (manualError == null ? "地址尚未验证成功。请查看连接诊断，检查电脑服务和网络互访权限。" : manualError));
+                    }
+                }, 6000);
             }).setNegativeButton("取消", null).show();
+    }
+
+    private void connectionHelp() {
+        StringBuilder report = new StringBuilder();
+        for (Network network : connectivity.getAllNetworks()) {
+            NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
+            LinkProperties links = connectivity.getLinkProperties(network);
+            if (caps == null) continue;
+            String type = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? "Wi-Fi" :
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? "移动网络" :
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? "有线/USB" :
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) ? "蓝牙 PAN" : "其他/VPN";
+            report.append(type).append(links == null ? "" : " · " + links.getInterfaceName()).append("\n");
+            if (links != null) for (LinkAddress link : links.getLinkAddresses()) report.append(link.toString()).append("\n");
+        }
+        report.append("\n有线、Wi-Fi、热点、USB 共享、蓝牙 PAN 和已有 VPN 通过可达 IP 网络连接。\n\n")
+            .append("跨网或移动数据可通过手动地址连接，但目标电脑必须有可达路由；fc00::/7、fe80::/10 不能作为公网地址。\n\n")
+            .append("HTTPS 使用系统受信任证书，不忽略证书错误。蓝牙直连需要双方硬件、系统配对和电脑端启用。\n\n")
+            .append("没有自动发现不一定不能连接，可补充电脑地址。学校网络完全隔离且没有其他通道时，本软件无法直连，不含公网中继。");
+        new AlertDialog.Builder(this).setTitle("连接诊断与帮助").setMessage(report.toString()).setPositiveButton("知道了", null).show();
     }
 
     private void stopNsd() {

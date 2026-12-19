@@ -6,11 +6,12 @@ import secrets
 import socket
 import threading
 import time
-from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+from urllib.request import ProxyHandler, build_opener
 import uuid
 
 import psutil
 from zeroconf import IPVersion, ServiceBrowser, ServiceInfo, ServiceStateChange, Zeroconf
+from connections import NoRedirect
 
 SERVICE_TYPE = '_suishoukong._tcp.local.'
 DISCOVERY_PORT = 48765
@@ -35,16 +36,16 @@ def interfaces():
     return result
 
 
-def endpoint_url(address, port, scope=''):
+def endpoint_url(address, port, scope='', scheme='http'):
     parsed = ipaddress.ip_address(address)
     if parsed.version == 6:
         suffix = '%25' + scope if parsed.is_link_local and scope else ''
-        return f'http://[{address}{suffix}]:{port}'
-    return f'http://{address}:{port}'
+        return f'{scheme}://[{address}{suffix}]:{port}'
+    return f'{scheme}://{address}:{port}'
 
 
-def addresses(port):
-    return [endpoint_url(item['ip'], port, item['scope']) for item in interfaces()]
+def addresses(port, scheme='http'):
+    return [endpoint_url(item['ip'], port, item['scope'], scheme) for item in interfaces()]
 
 
 class Advertiser:
@@ -92,7 +93,8 @@ class Advertiser:
             self.info = ServiceInfo(SERVICE_TYPE, f'{self.server.device_id}.{SERVICE_TYPE}',
                                     addresses=[ipaddress.ip_address(item['ip']).packed for item in local],
                                     port=self.server.server_port,
-                                    properties={'id': self.server.device_id, 'name': socket.gethostname(), 'version': '1'},
+                                    properties={'id': self.server.device_id, 'name': socket.gethostname(), 'version': '1',
+                                                'scheme': self.server.scheme},
                                     server=f'suishoukong-{self.server.device_id}.local.')
             self.zeroconf.register_service(self.info, allow_name_change=True)
             self.registered = True
@@ -147,11 +149,6 @@ class Advertiser:
             self.zeroconf.close()
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, request, fp, code, message, headers, new_url):
-        return None
-
-
 def probe(url, expected_id, timeout=1):
     """Verify the service identity before presenting a connection candidate."""
     try:
@@ -190,9 +187,10 @@ def discover(timeout=2, port=DISCOVERY_PORT, use_mdns=True):
             device_id = info.properties.get(b'id', b'').decode()
             uuid.UUID(device_id)
             computer = info.properties.get(b'name', b'computer').decode(errors='replace')
+            scheme = 'https' if info.properties.get(b'scheme') == b'https' else 'http'
             for address in info.parsed_scoped_addresses():
                 raw, _, scope = address.partition('%')
-                add_candidate(device_id, computer, endpoint_url(raw, info.port, scope))
+                add_candidate(device_id, computer, endpoint_url(raw, info.port, scope, scheme))
         except (ValueError, UnicodeError):
             return
 
@@ -233,7 +231,8 @@ def discover(timeout=2, port=DISCOVERY_PORT, use_mdns=True):
                     continue
                 uuid.UUID(data['id'])
                 # Probe the actual reply source, never arbitrary URLs supplied in a UDP packet.
-                url = endpoint_url(source[0], int(data['port']))
+                scheme = 'https' if data.get('scheme') == 'https' else 'http'
+                url = endpoint_url(source[0], int(data['port']), scheme=scheme)
                 add_candidate(data['id'], str(data.get('name', '电脑')), url)
             except (OSError, ValueError, AttributeError, TypeError):
                 continue

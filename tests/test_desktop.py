@@ -89,6 +89,28 @@ class DesktopTests(unittest.TestCase):
             self.assertIsNone(self.app.server)
             error.assert_called_once()
 
+    def test_optional_bluetooth_failure_preserves_network_service_and_settings(self):
+        class Unavailable:
+            def __init__(self, server):
+                pass
+            def start(self):
+                raise OSError('No radio')
+            def close(self):
+                pass
+        self.app.bluetooth_factory = Unavailable
+        self.app.bluetooth_enabled.set(True)
+        with socket.socket() as candidate:
+            candidate.bind(('127.0.0.1', 0))
+            port = candidate.getsockname()[1]
+        self.app.port_text.set(str(port))
+        self.app.start()
+        self.assertIsNotNone(self.app.server)
+        self.assertIn('不可用', self.app.bluetooth_status)
+        self.assertTrue(json.loads(self.settings.read_text())['bluetooth'])
+        self.app.connection_settings()
+        self.root.update()
+        self.app.stop()
+
 class FakeTray:
     def __init__(self, callback, version):
         self.callback = callback

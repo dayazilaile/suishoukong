@@ -1,1 +1,16 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>随手控 · 查找电脑</title><link rel="stylesheet" href="/style.css"><script src="/devices.js" defer></script></head><body><div class="shell"><header><a class="brand" href="/"><span class="brand-icon">⌁</span>随手控</a><a href="/" class="nav-link">控制此电脑 ↗</a></header><main><div class="heading"><div><span class="eyebrow">局域网自动连接</span><h1>附近的电脑<span class="accent">。</span></h1><p class="intro">选择电脑即可连接，软件自动查找可用路径。</p></div><button id="scan" class="text-button">重新查找 ↻</button></div><p id="scan-status" role="status"></p><div id="devices" class="window-list"></div><section class="panel share-panel"><h2>用手机连接这台电脑</h2><p class="description">手机随手控客户端可自动发现电脑。也可使用系统相机扫描下方二维码，在浏览器中连接。</p><img src="/connect.svg" class="qr-code" alt="此电脑的局域网连接二维码"><div id="addresses"></div><p class="description">二维码使用当前检测到的第一个网络地址。多网卡或扫码无法访问时，可用手机随手控客户端自动尝试各地址。</p></section><p class="description">电脑通过网线、Wi-Fi、热点或 USB 网络共享接入时，都会参与发现。网络之间需允许设备互访。</p></main><footer>随手控 / 局域网遥控器</footer></div></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>随手控 · 查找电脑</title><link rel="stylesheet" href="/style.css"><script src="/devices.js" defer></script></head>
+<body><div class="shell">
+<header><a class="brand" href="/"><span class="brand-icon">⌁</span>随手控</a><a href="/" class="nav-link">控制此电脑 ↗</a></header>
+<main>
+<div class="heading"><div><span class="eyebrow">自动寻找可达路径</span><h1>连接你的电脑<span class="accent">。</span></h1><p class="intro">自动查找附近设备，也可通过 IP、域名或 HTTPS 直连。</p></div><button id="scan" class="text-button">重新查找 ↻</button></div>
+<p id="scan-status" role="status"></p><div id="devices" class="window-list"></div>
+<section class="panel direct-panel">
+<h2>通过电脑地址连接</h2><p class="description">广播受限或连接另一个可互访网段时，填写被控电脑的地址。此检测在电脑本机运行，手机请使用安卓客户端补充地址。</p>
+<form id="direct-form" class="direct-form"><label for="direct-address">电脑 IP / 域名 / HTTPS 地址</label><input id="direct-address" type="text" autocomplete="off" spellcheck="false" placeholder="192.168.1.20:8765 或 https://电脑域名:8765" required maxlength="2048"><button type="submit" id="direct-button">检测并连接 ↗</button></form>
+<p id="direct-status" class="description" role="status"></p>
+</section>
+<section class="panel share-panel"><h2>用手机连接这台电脑</h2><p class="description">手机随手控客户端可自动发现电脑。也可选择网卡地址后，用系统相机扫描二维码。</p><label for="qr-address" class="field-label">二维码使用的地址</label><select id="qr-address"></select><img id="connect-qr" src="/connect.svg" class="qr-code" alt="此电脑的连接二维码"><div id="addresses"></div><p class="description">多网卡时选择手机能访问的地址。二维码不能打通被隔离的网络。</p></section>
+<section class="panel connection-help"><h2>连接诊断与兼容范围</h2><div id="connection-report" class="description">正在读取本机网络信息…</div><p class="description">手机与电脑都具备蓝牙时，可在电脑“连接设置与诊断”中启用蓝牙直连，并用安卓端“蓝牙直连”控制。浏览器本身不提供 RFCOMM 连接。</p></section>
+</main><footer>随手控 / 电脑遥控器</footer></div></body></html>
