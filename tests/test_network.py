@@ -13,6 +13,24 @@ class Desktop:
 
 
 class DiscoveryTests(unittest.TestCase):
+    @unittest.skipUnless(socket.has_dualstack_ipv6(), 'IPv6 unavailable')
+    def test_ipv6_udp_fallback_verifies_real_ipv6_http_identity(self):
+        server = RemoteServer(('::1', 0), Desktop())
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        advertiser = Advertiser(server, 0)
+        try:
+            with patch.object(advertiser, 'advertise_mdns'):
+                advertiser.start()
+            if advertiser.socket6 is None:
+                self.skipTest('IPv6 UDP unavailable')
+            devices = discover(timeout=0.25, port=advertiser.port, use_mdns=False)
+            found = next(item for item in devices if item['id'] == server.device_id)
+            self.assertIn(f'http://[::1]:{server.server_port}', found['urls'])
+        finally:
+            advertiser.close()
+            server.shutdown(); server.server_close(); thread.join()
+
     def test_multi_adapter_urls_and_ipv6_scope(self):
         adapters = [{'ip': '10.0.0.4', 'scope': ''}, {'ip': '192.168.42.2', 'scope': ''},
                     {'ip': 'fe80::123', 'scope': '12'}]

@@ -16,6 +16,7 @@ MAX_LINE = 16384
 MAX_RESPONSE = 262144
 GET_PATHS = {'/.well-known/suishoukong', '/api/status', '/api/windows', '/api/presentations'}
 POST_PATHS = {'/api/pair', '/api/logout', '/api/action', '/api/activate',
+              '/api/input', '/api/window/state',
               '/api/window/close', '/api/window/tab', '/api/presentation/select', '/api/presentation/action'}
 
 

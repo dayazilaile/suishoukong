@@ -10,7 +10,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from connections import address_scope, inspect_endpoint, normalize_address
+from connections import address_scope, inspect_endpoint, normalize_address, connection_link, parse_connection
 from server import RemoteServer
 
 
@@ -20,6 +20,16 @@ class Controller:
 
 
 class AddressTests(unittest.TestCase):
+    def test_shared_links_carry_identity_without_credentials_and_reject_ambiguous_payloads(self):
+        identity = 'f24a1225-9334-4cea-bb47-d10f130dc534'
+        link = connection_link('https://example.com:8765', identity)
+        self.assertEqual(parse_connection(link), ('https://example.com:8765', identity))
+        self.assertNotIn('code=', link)
+        for value in (link + '&device=' + identity, link + '&code=12345678',
+                      link.replace(identity, 'bad-id'), link.replace('://connect?', '://other?')):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_connection(value)
+
     def test_names_ipv6_scope_and_invalid_endpoint_inputs(self):
         values = {'192.168.2.5': 'http://192.168.2.5:8765',
                   'PC-Office': 'http://pc-office:8765',

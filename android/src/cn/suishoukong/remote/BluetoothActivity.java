@@ -42,6 +42,8 @@ public class BluetoothActivity extends Activity {
     private TextView status;
     private LinearLayout windowList;
     private String computer = "电脑";
+    private boolean inputAllowed;
+    private int moveX, moveY;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -66,6 +68,14 @@ public class BluetoothActivity extends Activity {
 
     private Button button(LinearLayout parent, String text, Runnable action) {
         Button button = new Button(this); button.setText(text);
+        button.setAllCaps(false); button.setTextSize(14);
+        button.setTextColor(Color.rgb(225, 241, 215));
+        android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
+        background.setColor(Color.rgb(33, 49, 37)); background.setCornerRadius(12 * getResources().getDisplayMetrics().density);
+        background.setStroke(1, Color.rgb(61, 83, 60)); button.setBackground(background);
+        button.setMinHeight((int)(48 * getResources().getDisplayMetrics().density));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.topMargin = 10;
+        button.setLayoutParams(params);
         button.setOnClickListener(view -> action.run()); parent.addView(button);
         return button;
     }
@@ -197,7 +207,10 @@ public class BluetoothActivity extends Activity {
         button(root, "配对并控制", () -> {
             String value = code.getText().toString();
             if (!value.matches("[0-9]{8}")) { status.setText("请输入 8 位数字配对码。"); return; }
-            send("POST", "/api/pair", body("code", value), data -> { code.setText(""); showControls(); });
+            send("POST", "/api/pair", body("code", value), data -> {
+                code.setText("");
+                send("GET", "/api/status", new JSONObject(), state -> { inputAllowed = state.optBoolean("allow_input", false); showControls(); });
+            });
         });
         button(root, "断开并返回", () -> { closeLink(); showDevices(); });
     }
@@ -223,11 +236,80 @@ public class BluetoothActivity extends Activity {
         row("上一曲", "track_previous", "下一曲", "track_next");
         row("播放 / 暂停", "play_pause", "静音", "mute");
         row("音量减", "volume_down", "音量加", "volume_up");
+        if (inputAllowed) inputControls();
         button(root, "刷新窗口列表", () -> windows());
         windowList = new LinearLayout(this); windowList.setOrientation(LinearLayout.VERTICAL); root.addView(windowList);
         root.addView(label("蓝牙页提供基础控制与窗口操作。PPT 图片预览和共享文件浏览请使用网络连接页。", 13));
         button(root, "断开蓝牙并返回", () -> { closeLink(); showDevices(); });
         windows(); heartbeat();
+    }
+
+    private void inputControls() {
+        root.addView(label("触控板与文字输入", 19));
+        TextView pad = label("⌁\n在这里滑动，移动电脑光标\n轻点左键", 16);
+        pad.setGravity(android.view.Gravity.CENTER); pad.setBackgroundColor(Color.rgb(35, 53, 37));
+        pad.setMinHeight((int)(190 * getResources().getDisplayMetrics().density)); root.addView(pad);
+        final float[] previous = new float[2]; final float[] travel = new float[1]; final long[] began = new long[1];
+        pad.setOnTouchListener((view, event) -> {
+            if (socket == null) return false;
+            int action = event.getActionMasked();
+            if (event.getPointerCount() > 1) { travel[0] = Float.MAX_VALUE; return true; }
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                view.getParent().requestDisallowInterceptTouchEvent(true);
+                previous[0] = event.getX(); previous[1] = event.getY(); travel[0] = 0; began[0] = android.os.SystemClock.elapsedRealtime();
+            } else if (action == android.view.MotionEvent.ACTION_MOVE && event.getPointerCount() == 1) {
+                float dx = event.getX() - previous[0], dy = event.getY() - previous[1];
+                previous[0] = event.getX(); previous[1] = event.getY(); travel[0] += Math.abs(dx) + Math.abs(dy);
+                moveX = Math.max(-500, Math.min(500, moveX + Math.round(dx)));
+                moveY = Math.max(-500, Math.min(500, moveY + Math.round(dy)));
+            } else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) {
+                view.getParent().requestDisallowInterceptTouchEvent(false);
+                if (action == android.view.MotionEvent.ACTION_CANCEL) moveX = moveY = 0;
+                if (action == android.view.MotionEvent.ACTION_UP && travel[0] < 10 && android.os.SystemClock.elapsedRealtime() - began[0] < 250) {
+                    JSONObject data = body("kind", "click"); try { data.put("button", "left"); } catch (Exception ignored) { }
+                    send("POST", "/api/input", data, result -> { });
+                }
+            }
+            return true;
+        });
+        LinearLayout clicks = new LinearLayout(this); clicks.setOrientation(LinearLayout.HORIZONTAL);
+        for (String name : new String[]{"left", "right", "double"}) {
+            Button control = button(clicks, name.equals("left") ? "左键" : name.equals("right") ? "右键" : "双击", () -> {
+                JSONObject data = body("kind", "click"); try { data.put("button", name); } catch (Exception ignored) { }
+                send("POST", "/api/input", data, result -> { });
+            });
+            control.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        root.addView(clicks);
+        EditText input = new EditText(this); input.setTextColor(Color.WHITE); input.setHint("发送文字到电脑当前输入位置"); input.setMinLines(2);
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2000)}); root.addView(input);
+        button(root, "发送文字（不自动回车）", () -> {
+            if (input.getText().length() == 0) return;
+            final String value = input.getText().toString(); JSONObject data = body("kind", "text");
+            try { data.put("text", value); } catch (Exception ignored) { }
+            send("POST", "/api/input", data, result -> { if (value.equals(input.getText().toString())) input.setText(""); });
+        });
+        LinearLayout keys = new LinearLayout(this); keys.setOrientation(LinearLayout.HORIZONTAL);
+        for (String name : new String[]{"enter", "backspace", "tab"}) {
+            Button control = button(keys, name.equals("enter") ? "回车" : name.equals("backspace") ? "退格" : "Tab", () -> {
+                JSONObject data = body("kind", "key"); try { data.put("key", name); } catch (Exception ignored) { }
+                send("POST", "/api/input", data, result -> { });
+            }); control.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        root.addView(keys); flushMoves(linkGeneration);
+    }
+
+    private void flushMoves(int epoch) {
+        ui.postDelayed(() -> {
+            if (destroyed || socket == null || epoch != linkGeneration) return;
+            if (!busy && (moveX != 0 || moveY != 0)) {
+                JSONObject data = body("kind", "move");
+                try { data.put("dx", moveX); data.put("dy", moveY); } catch (Exception ignored) { }
+                moveX = moveY = 0;
+                send("POST", "/api/input", data, result -> { });
+            }
+            flushMoves(epoch);
+        }, 90);
     }
 
     private void windows() {
@@ -275,6 +357,7 @@ public class BluetoothActivity extends Activity {
 
     private void closeLink() {
         linkGeneration++;
+        moveX = moveY = 0;
         BluetoothSocket active = socket; socket = null; windowList = null;
         if (active != null) try { active.close(); } catch (Exception ignored) { }
     }

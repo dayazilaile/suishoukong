@@ -5,6 +5,7 @@ import io
 import uuid
 import webbrowser
 from collections import deque
+from contextlib import contextmanager
 import hmac
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,7 +24,7 @@ from controller import ACTIONS, WindowsController
 from network import Advertiser, addresses, discover
 from presentations import PresentationManager
 from shared_files import SharedFiles
-from connections import connection_report, inspect_endpoint
+from connections import connection_report, inspect_endpoint, connection_link
 import qrcode
 import qrcode.image.svg
 
@@ -36,11 +37,12 @@ class RemoteServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != 'nt'
 
     def __init__(self, address, controller, shared_root=None, presentation_factory=PresentationManager,
-                 tls_cert='', tls_key=''):
+                 tls_cert='', tls_key='', allow_input=True):
         self._closing = False
         self.tls = None
         self.scheme = 'http'
         self.bluetooth_status = '未启用'
+        self.allow_input = bool(allow_input)
         if bool(tls_cert) != bool(tls_key):
             raise ValueError('HTTPS 需要同时选择 PEM 证书链与 PEM 私钥。')
         if tls_cert:
@@ -71,6 +73,15 @@ class RemoteServer(ThreadingHTTPServer):
         files = SharedFiles(root)
         with self.file_lock:
             self.shared_files = files
+
+    @contextmanager
+    def desktop_operation(self, timeout=2):
+        if not self.desktop_lock.acquire(timeout=timeout):
+            raise RuntimeError('电脑正在处理其他操作，本次请求未执行，请稍后重试。')
+        try:
+            yield
+        finally:
+            self.desktop_lock.release()
 
     @property
     def presentations(self):
@@ -133,6 +144,12 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(10)
 
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass  # A disappearing network/closed WebView is a normal disconnect.
+
     def respond(self, status, data, cookie=None):
         body = json.dumps(data, ensure_ascii=False).encode('utf-8')
         self.send_response(status)
@@ -184,7 +201,9 @@ class Handler(BaseHTTPRequestHandler):
             requested = parse_qs(urlsplit(self.path).query).get('address', [candidates[0]])[0]
             if requested not in candidates:
                 return self.respond(400, {'error': '请选择此电脑当前公布的网络地址。'})
-            image = qrcode.make(requested, image_factory=qrcode.image.svg.SvgPathImage)
+            app_link = parse_qs(urlsplit(self.path).query).get('mode', ['browser'])[0] == 'app'
+            content = connection_link(requested, self.server.device_id) if app_link else requested
+            image = qrcode.make(content, image_factory=qrcode.image.svg.SvgPathImage)
             output = io.BytesIO()
             image.save(output)
             body = output.getvalue()
@@ -221,7 +240,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/status':
                 if self.server.controller is None:
                     return self.respond(409, {'error': '这是控制端，请从查找页面选择被控电脑。'})
-                return self.respond(200, {'computer': socket.gethostname(), 'platform': 'Windows'})
+                return self.respond(200, {'computer': socket.gethostname(), 'platform': 'Windows',
+                                         'app_version': VERSION, 'allow_input': self.server.allow_input})
             if path == '/api/windows':
                 try:
                     with self.server.desktop_lock:
@@ -234,6 +254,7 @@ class Handler(BaseHTTPRequestHandler):
                   '/devices': ('devices.html', 'text/html; charset=utf-8'),
                   '/devices.js': ('devices.js', 'text/javascript; charset=utf-8'),
                   '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+                  '/transport.js': ('transport.js', 'text/javascript; charset=utf-8'),
                   '/style.css': ('style.css', 'text/css; charset=utf-8')}
         if path not in assets:
             return self.respond(404, {'error': '页面不存在。'})
@@ -284,9 +305,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.sessions.pop(token, None)
             return self.respond(200, {'ok': True}, 'remote_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
         try:
-            with self.server.desktop_lock:
+            with self.server.desktop_operation(0.35 if path == '/api/input' else 2):
+                if self.server._closing or self.session() != token:
+                    return self.respond(401, {'error': '连接已撤销或服务已停止，请重新配对。'})
                 if self.server.controller is None:
                     return self.respond(409, {'error': '此设备运行在控制端模式。'})
+                if path == '/api/input':
+                    if not self.server.allow_input:
+                        return self.respond(409, {'error': '电脑端已关闭触控板与键盘输入权限。'})
+                    self.server.controller.input(data)
+                    return self.respond(200, {'ok': True})
+                if path == '/api/window/state' and isinstance(data.get('id'), str) and isinstance(data.get('fingerprint'), str):
+                    self.server.controller.window_state(data['id'], data['fingerprint'], data.get('state'))
+                    return self.respond(200, {'ok': True})
                 if path == '/api/window/close' and isinstance(data.get('id'), str) and isinstance(data.get('fingerprint'), str):
                     self.server.controller.close_window(data['id'], data['fingerprint'])
                     return self.respond(200, {'ok': True})

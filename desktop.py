@@ -38,14 +38,14 @@ def validate_port(value):
     return port
 
 
-def save_port(path, port, shared_folder='', *, tls_cert='', tls_key='', bluetooth=False):
+def save_port(path, port, shared_folder='', *, tls_cert='', tls_key='', bluetooth=False, allow_input=True):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as output:
             temporary = Path(output.name)
             json.dump({'port': port, 'shared_folder': shared_folder, 'tls_cert': tls_cert,
-                       'tls_key': tls_key, 'bluetooth': bool(bluetooth)}, output)
+                       'tls_key': tls_key, 'bluetooth': bool(bluetooth), 'allow_input': bool(allow_input)}, output)
             output.flush()
             os.fsync(output.fileno())
         os.replace(temporary, path)
@@ -61,6 +61,20 @@ class RemoteWindow:
         import tkinter as tk
         from tkinter import ttk
         self.root = root
+        style = ttk.Style(root)
+        if 'clam' in style.theme_names():
+            style.theme_use('clam')
+        root.configure(background='#101715')
+        style.configure('.', background='#101715', foreground='#edf4e9', font=('Segoe UI', 10))
+        style.configure('TFrame', background='#101715')
+        style.configure('TLabel', background='#101715', foreground='#edf4e9')
+        style.configure('TButton', background='#263b2c', foreground='#e2efd9', padding=(12, 8), borderwidth=0)
+        style.map('TButton', background=[('active', '#38533b'), ('disabled', '#1c2920')], foreground=[('disabled', '#728475')])
+        style.configure('Accent.TButton', background='#c0f17d', foreground='#1e321d', padding=(15, 9))
+        style.map('Accent.TButton', background=[('active', '#d2ff9b'), ('disabled', '#415138')])
+        style.configure('TEntry', fieldbackground='#17231b', foreground='#e8f4e1', insertcolor='#c0f17d', padding=7)
+        style.map('TEntry', fieldbackground=[('readonly', '#17231b')], foreground=[('disabled', '#8b9e88')])
+        style.configure('TCheckbutton', background='#101715', foreground='#e2efd9', padding=5)
         self.controller_factory = controller_factory
         self.settings_path = settings_path or data_directory() / 'desktop-settings.json'
         self.control_only = control_only
@@ -91,10 +105,11 @@ class RemoteWindow:
         self.tls_cert = tk.StringVar(value=str(settings.get('tls_cert', '')))
         self.tls_key = tk.StringVar(value=str(settings.get('tls_key', '')))
         self.bluetooth_enabled = tk.BooleanVar(value=settings.get('bluetooth') is True)
+        self.input_enabled = tk.BooleanVar(value=settings.get('allow_input', True) is True)
         self.port_text = tk.StringVar(value=str(port if port is not None else default_port))
         self.pair_code = tk.StringVar(value='启动后显示')
         root.title(f'随手控 v{VERSION} · 局域网遥控器')
-        root.minsize(630, 560)
+        root.minsize(690, 625)
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.report_callback_exception = lambda kind, error, tb: report_error(
             error, ''.join(traceback.format_exception(kind, error, tb)))
@@ -103,19 +118,21 @@ class RemoteWindow:
         frame.columnconfigure(1, weight=1)
         ttk.Label(frame, text='随手控', font=('Microsoft YaHei UI', 23, 'bold')).grid(
             row=0, column=0, columnspan=3, sticky='w')
-        ttk.Label(frame, text=f'窗口切换 · 演示翻页 · 音乐控制\n本电脑 {socket.gethostname()}').grid(
+        ttk.Label(frame, text=f'窗口 · 演示 · 音乐 · 触控板与键盘\n本电脑 {socket.gethostname()}').grid(
             row=1, column=0, columnspan=3, sticky='w', pady=(8, 18))
         ttk.Label(frame, text='服务端口').grid(row=2, column=0, sticky='w', padx=(0, 12))
         self.port_entry = ttk.Entry(frame, textvariable=self.port_text, width=12)
         self.port_entry.grid(row=2, column=1, sticky='w')
-        self.start_button = ttk.Button(frame, text='启动随手控', command=self.start_clicked)
+        self.start_button = ttk.Button(frame, text='启动随手控', style='Accent.TButton', command=self.start_clicked)
         self.start_button.grid(row=2, column=2, sticky='e')
         ttk.Label(frame, text='本电脑配对码').grid(row=3, column=0, sticky='w', pady=(18, 0))
         ttk.Label(frame, textvariable=self.pair_code, font=('Consolas', 25, 'bold')).grid(
             row=4, column=0, columnspan=3, sticky='w', pady=(4, 12))
         ttk.Label(frame, textvariable=self.status, wraplength=530).grid(
             row=5, column=0, columnspan=3, sticky='w', pady=(0, 14))
-        self.address_box = tk.Text(frame, height=5, width=60, wrap='word', state='disabled')
+        self.address_box = tk.Text(frame, height=5, width=60, wrap='word', state='disabled',
+                                   background='#17231b', foreground='#c0f17d', borderwidth=0, padx=12, pady=10,
+                                   selectbackground='#42613b', font=('Consolas', 10))
         self.address_box.grid(row=6, column=0, columnspan=3, sticky='ew')
         buttons = ttk.Frame(frame)
         buttons.grid(row=7, column=0, columnspan=3, sticky='w', pady=(16, 0))
@@ -133,7 +150,7 @@ class RemoteWindow:
         ttk.Button(frame, text='隐藏到托盘', command=self.close).grid(row=10, column=0, sticky='w', pady=(14, 0))
         ttk.Button(frame, text='退出随手控', command=self.request_exit).grid(row=10, column=2, sticky='e', pady=(14, 0))
         self.background_note = ttk.Label(frame, text='手机选择电脑后输入配对码。关闭按钮会收起窗口，服务继续运行。',
-                                         wraplength=570, foreground='#666666')
+                                         wraplength=610, foreground='#94aa94')
         self.background_note.grid(row=11, column=0, columnspan=3, sticky='w', pady=(14, 0))
         root.bind('<Unmap>', self.minimized)
         if sys.platform == 'win32' and tray_factory is not None:
@@ -164,7 +181,8 @@ class RemoteWindow:
         port = validate_port(self.port_text.get())
         controller = None if self.control_only else self.controller_factory()
         host = '127.0.0.1' if self.control_only else ('::' if socket.has_dualstack_ipv6() else '0.0.0.0')
-        server = RemoteServer((host, port), controller, tls_cert=self.tls_cert.get(), tls_key=self.tls_key.get())
+        server = RemoteServer((host, port), controller, tls_cert=self.tls_cert.get(), tls_key=self.tls_key.get(),
+                              allow_input=self.input_enabled.get())
         try:
             self.persist_settings(port)
         except OSError:
@@ -232,7 +250,8 @@ class RemoteWindow:
 
     def persist_settings(self, port=None):
         save_port(self.settings_path, port or validate_port(self.port_text.get()), self.folder_text.get(),
-                  tls_cert=self.tls_cert.get(), tls_key=self.tls_key.get(), bluetooth=self.bluetooth_enabled.get())
+                  tls_cert=self.tls_cert.get(), tls_key=self.tls_key.get(), bluetooth=self.bluetooth_enabled.get(),
+                  allow_input=self.input_enabled.get())
 
     def connection_settings(self):
         import tkinter as tk
@@ -246,12 +265,15 @@ class RemoteWindow:
         panel.rowconfigure(8, weight=1)
         cert, key = tk.StringVar(value=self.tls_cert.get()), tk.StringVar(value=self.tls_key.get())
         bluetooth = tk.BooleanVar(value=self.bluetooth_enabled.get())
+        allow_input = tk.BooleanVar(value=self.input_enabled.get())
         state = 'disabled' if self.server else 'normal'
         ttk.Label(panel, text='有线 / Wi-Fi / 热点 / USB / 蓝牙 PAN 使用已有的 IP 网络。\n'
                              '无 IP 网络时可启用 RFCOMM 蓝牙直连，但两端都需要蓝牙硬件。',
                   wraplength=740).grid(row=0, column=0, columnspan=3, sticky='w', pady=(0, 12))
         ttk.Checkbutton(panel, text='启用蓝牙直连（实验性，需要系统配对）', variable=bluetooth,
                         state=state).grid(row=1, column=0, columnspan=3, sticky='w')
+        ttk.Checkbutton(panel, text='允许已配对设备使用触控板与键盘', variable=allow_input,
+                        state=state).grid(row=6, column=0, columnspan=3, sticky='w', pady=(8, 0))
         def choose(variable):
             filename = filedialog.askopenfilename(parent=dialog, title='选择 PEM 文件',
                                                  filetypes=[('PEM 证书或私钥', '*.pem *.crt *.key'), ('全部文件', '*.*')])
@@ -270,19 +292,21 @@ class RemoteWindow:
                 return
             try:
                 save_port(self.settings_path, validate_port(self.port_text.get()), self.folder_text.get(),
-                          tls_cert=cert.get(), tls_key=key.get(), bluetooth=bluetooth.get())
+                          tls_cert=cert.get(), tls_key=key.get(), bluetooth=bluetooth.get(), allow_input=allow_input.get())
             except (OSError, ValueError) as error:
                 messagebox.showerror('设置保存失败', str(error), parent=dialog)
                 return
             self.tls_cert.set(cert.get())
             self.tls_key.set(key.get())
             self.bluetooth_enabled.set(bluetooth.get())
+            self.input_enabled.set(allow_input.get())
             self.status.set('连接设置已保存，下次启动服务时生效。')
             dialog.destroy()
         ttk.Button(panel, text='保存连接设置', state=state, command=save).grid(row=5, column=0, columnspan=3, sticky='w')
         ttk.Label(panel, text='本机网络信息（不能替代手机到电脑的可达性验证）').grid(
             row=7, column=0, columnspan=3, sticky='w', pady=(18, 6))
-        report_box = tk.Text(panel, wrap='word', height=15)
+        report_box = tk.Text(panel, wrap='word', height=15, background='#17231b', foreground='#c2d7b7',
+                             borderwidth=0, padx=12, pady=10)
         report_box.grid(row=8, column=0, columnspan=3, sticky='nsew')
         try:
             report = connection_report(self.server.server_port if self.server else validate_port(self.port_text.get()),
@@ -340,7 +364,8 @@ class RemoteWindow:
         try:
             shared = SharedFiles(folder)
             save_port(self.settings_path, validate_port(self.port_text.get()), str(shared.root),
-                      tls_cert=self.tls_cert.get(), tls_key=self.tls_key.get(), bluetooth=self.bluetooth_enabled.get())
+                      tls_cert=self.tls_cert.get(), tls_key=self.tls_key.get(), bluetooth=self.bluetooth_enabled.get(),
+                      allow_input=self.input_enabled.get())
             if self.server is not None:
                 self.server.set_shared_root(shared.root)
             self.folder_text.set(str(shared.root))
@@ -351,7 +376,8 @@ class RemoteWindow:
         from tkinter import messagebox
         try:
             save_port(self.settings_path, validate_port(self.port_text.get()), '',
-                      tls_cert=self.tls_cert.get(), tls_key=self.tls_key.get(), bluetooth=self.bluetooth_enabled.get())
+                      tls_cert=self.tls_cert.get(), tls_key=self.tls_key.get(), bluetooth=self.bluetooth_enabled.get(),
+                      allow_input=self.input_enabled.get())
             if self.server is not None:
                 self.server.set_shared_root(None)
             self.folder_text.set('')

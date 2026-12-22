@@ -1,16 +1,155 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>随手控 · 查找电脑</title><link rel="stylesheet" href="/style.css"><script src="/devices.js" defer></script></head>
-<body><div class="shell">
-<header><a class="brand" href="/"><span class="brand-icon">⌁</span>随手控</a><a href="/" class="nav-link">控制此电脑 ↗</a></header>
-<main>
-<div class="heading"><div><span class="eyebrow">自动寻找可达路径</span><h1>连接你的电脑<span class="accent">。</span></h1><p class="intro">自动查找附近设备，也可通过 IP、域名或 HTTPS 直连。</p></div><button id="scan" class="text-button">重新查找 ↻</button></div>
-<p id="scan-status" role="status"></p><div id="devices" class="window-list"></div>
-<section class="panel direct-panel">
-<h2>通过电脑地址连接</h2><p class="description">广播受限或连接另一个可互访网段时，填写被控电脑的地址。此检测在电脑本机运行，手机请使用安卓客户端补充地址。</p>
-<form id="direct-form" class="direct-form"><label for="direct-address">电脑 IP / 域名 / HTTPS 地址</label><input id="direct-address" type="text" autocomplete="off" spellcheck="false" placeholder="192.168.1.20:8765 或 https://电脑域名:8765" required maxlength="2048"><button type="submit" id="direct-button">检测并连接 ↗</button></form>
-<p id="direct-status" class="description" role="status"></p>
-</section>
-<section class="panel share-panel"><h2>用手机连接这台电脑</h2><p class="description">手机随手控客户端可自动发现电脑。也可选择网卡地址后，用系统相机扫描二维码。</p><label for="qr-address" class="field-label">二维码使用的地址</label><select id="qr-address"></select><img id="connect-qr" src="/connect.svg" class="qr-code" alt="此电脑的连接二维码"><div id="addresses"></div><p class="description">多网卡时选择手机能访问的地址。二维码不能打通被隔离的网络。</p></section>
-<section class="panel connection-help"><h2>连接诊断与兼容范围</h2><div id="connection-report" class="description">正在读取本机网络信息…</div><p class="description">手机与电脑都具备蓝牙时，可在电脑“连接设置与诊断”中启用蓝牙直连，并用安卓端“蓝牙直连”控制。浏览器本身不提供 RFCOMM 连接。</p></section>
-</main><footer>随手控 / 电脑遥控器</footer></div></body></html>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#101315" />
+    <title>随手控 · 连接电脑</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/transport.js" defer></script>
+    <script src="/devices.js" defer></script>
+  </head>
+  <body>
+    <div class="shell">
+      <header>
+        <a class="brand" href="/"
+          ><span class="brand-icon">⌁</span
+          ><span>随手控<small>DIRECT REMOTE</small></span></a
+        ><a href="/" class="nav-link" id="control-this">控制此电脑 ↗</a>
+      </header>
+      <main>
+        <div class="heading">
+          <div>
+            <span class="eyebrow">为每次连接，找到合适的路径</span>
+            <h1>连接你的电脑<span class="accent">。</span></h1>
+            <p class="intro">
+              自动发现、扫码或粘贴连接码。<br />连接前验证设备，操作前安全配对。
+            </p>
+          </div>
+        </div>
+        <div class="dashboard connection-grid">
+          <section class="panel">
+            <div class="panel-heading">
+              <div>
+                <span class="section-icon">⌁</span>
+                <h2>附近的电脑</h2>
+              </div>
+              <button id="scan" class="text-button">重新查找 ↻</button>
+            </div>
+            <p id="scan-status" class="description" role="status">
+              正在查找可连接的电脑…
+            </p>
+            <div id="devices" class="window-list"></div>
+            <p class="small-note">
+              同时尝试 mDNS、IPv4 与 IPv6 发现。列表只显示已验证的可达地址。
+            </p>
+          </section>
+          <section class="panel direct-panel">
+            <div class="panel-heading">
+              <div>
+                <span class="section-icon">↗</span>
+                <h2>地址 / 连接码</h2>
+              </div>
+              <span class="tag">DIRECT</span>
+            </div>
+            <p class="description">
+              粘贴电脑提供的连接码，或输入 IP、IPv6、HTTPS
+              域名。适用于广播受限和可互访的其他网段。
+            </p>
+            <form id="direct-form" class="direct-form">
+              <label for="direct-address">电脑地址或随手控连接码</label
+              ><input
+                id="direct-address"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="IP:8765、https://域名 或 suishoukong://…"
+                required
+                maxlength="4096"
+              /><button id="direct-button" type="submit">检测并连接 ↗</button>
+            </form>
+            <p id="direct-status" class="description" role="status"></p>
+            <p class="small-note">
+              地址检测在电脑本机运行。手机请使用安卓客户端扫码或补充地址。
+            </p>
+          </section>
+        </div>
+        <section id="history-panel" class="panel" hidden>
+          <div class="panel-heading">
+            <h2>最近连接</h2>
+            <span class="tag">RECENT</span>
+          </div>
+          <p class="description">
+            点击后重新验证电脑身份与可用路径。这里不会保存配对码。
+          </p>
+          <div id="recent-devices"></div>
+        </section>
+        <section class="panel share-panel">
+          <div class="panel-heading">
+            <div>
+              <span class="section-icon">▣</span>
+              <h2>让手机连接这台电脑</h2>
+            </div>
+            <span class="tag">SCAN & CONNECT</span>
+          </div>
+          <p class="description">
+            安卓随手控打开“扫码连接”。也可复制连接码到手机，粘贴后自动检测；控制前仍需输入配对码。
+          </p>
+          <div class="qr-layout">
+            <div>
+              <label for="qr-address" class="field-label"
+                >选择手机可访问的网卡地址</label
+              ><select id="qr-address"></select
+              ><label for="qr-mode" class="field-label">二维码类型</label
+              ><select id="qr-mode">
+                <option value="app">安卓随手控 · 带设备身份的连接码</option>
+                <option value="browser">手机浏览器 · 普通地址</option></select
+              ><img
+                id="connect-qr"
+                src="/connect.svg?mode=app"
+                class="qr-code"
+                alt="此电脑的连接二维码"
+              />
+            </div>
+            <div>
+              <span class="field-label">连接码</span>
+              <p id="connection-code" class="copy-link" tabindex="0"></p>
+              <div class="connect-actions">
+                <button id="copy-connection">复制连接码</button
+                ><a id="open-in-app" class="nav-link" hidden
+                  >在安卓随手控中打开 ↗</a
+                >
+              </div>
+              <p id="copy-status" class="small-note" role="status"></p>
+              <details>
+                <summary class="diagnosis-summary">查看电脑的其他地址</summary>
+                <div id="addresses"></div>
+              </details>
+              <p class="small-note">
+                多网卡时选择手机能访问的地址。扫码不会绕过网络隔离，也不会代替配对授权。
+              </p>
+            </div>
+          </div>
+        </section>
+        <section class="panel connection-help">
+          <details>
+            <summary class="diagnosis-summary">连接诊断与兼容范围</summary>
+            <div id="connection-report" class="description">
+              正在读取本机网络信息…
+            </div>
+            <p class="description">
+              蓝牙直连请在电脑“连接设置与诊断”中启用，再从安卓端连接。蓝牙需要双方硬件与系统配对；浏览器不提供
+              RFCOMM 通道。
+            </p>
+          </details>
+        </section>
+      </main>
+      <footer>
+        <span>随手控 / DIRECT REMOTE</span
+        ><a class="nav-link" href="/">返回控制台 ↗</a>
+      </footer>
+    </div>
+  </body>
+</html>

@@ -6,13 +6,32 @@ import socket
 import ssl
 import uuid
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs, urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, request, fp, code, message, headers, new_url):
         return None
+
+
+def parse_connection(value):
+    """Connection links identify a computer; they never carry pairing credentials."""
+    value = str(value).strip()
+    if value.lower().startswith('suishoukong:'):
+        parsed = urlsplit(value)
+        if parsed.netloc != 'connect' or parsed.path not in ('', '/') or parsed.fragment:
+            raise ValueError('随手控连接码格式无效。')
+        query = parse_qs(parsed.query, strict_parsing=True)
+        if set(query) != {'address', 'device'} or any(len(v) != 1 for v in query.values()):
+            raise ValueError('连接码需要唯一的电脑地址和设备标识。')
+        device = str(uuid.UUID(query['device'][0]))
+        return normalize_address(query['address'][0]), device
+    return normalize_address(value), None
+
+
+def connection_link(url, device):
+    return 'suishoukong://connect?' + urlencode({'address': normalize_address(url), 'device': str(uuid.UUID(device))})
 
 
 def normalize_address(value, *, allow_loopback=False):
@@ -63,7 +82,13 @@ def normalize_address(value, *, allow_loopback=False):
 
 def inspect_endpoint(value, *, expected_id=None, timeout=2, allow_loopback=False):
     try:
-        url = normalize_address(value, allow_loopback=allow_loopback)
+        if str(value).lower().startswith('suishoukong:'):
+            url, linked_id = parse_connection(value)
+            if expected_id and expected_id != linked_id:
+                raise ValueError('连接码的电脑标识不匹配。')
+            expected_id = linked_id
+        else:
+            url = normalize_address(value, allow_loopback=allow_loopback)
     except ValueError as error:
         return {'ok': False, 'kind': 'address', 'message': str(error)}
     try:

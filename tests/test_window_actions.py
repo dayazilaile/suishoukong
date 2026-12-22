@@ -8,12 +8,20 @@ from controller import WindowsController
 class WindowActionTests(unittest.TestCase):
     def controller(self):
         controller = WindowsController.__new__(WindowsController)
-        controller.user32 = Node(PostMessageW=Mock(return_value=1), GetAncestor=Mock(return_value=123), IsWindow=Mock(return_value=1))
+        controller.user32 = Node(PostMessageW=Mock(return_value=1), GetAncestor=Mock(return_value=123), IsWindow=Mock(return_value=1), ShowWindow=Mock())
         controller.windows = lambda: [{'id': '123', 'fingerprint': 'fixture', 'process': 'wpp.exe'}]
         controller.activate = Mock()
         controller._press_keys = Mock()
         controller._focus_window = Mock()
         return controller
+
+    def test_window_state_preserves_identity_and_rejects_unknown_states(self):
+        controller = self.controller()
+        controller.window_state('123', 'fixture', 'minimize')
+        controller.user32.ShowWindow.assert_called_once_with(123, 6)
+        for identity, state in [('stale', 'restore'), ('fixture', []), ('fixture', 'terminate')]:
+            with self.assertRaises(ValueError):
+                controller.window_state('123', identity, state)
 
     def test_close_is_normal_wm_close_and_checks_identity(self):
         controller = self.controller()

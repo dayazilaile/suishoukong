@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
     private static final String SERVICE = "_suishoukong._tcp.";
     private final ExecutorService workers = new java.util.concurrent.ThreadPoolExecutor(8, 8, 30,
         java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(128),
-        new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+        new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Map<String, Device> devices = new LinkedHashMap<>();
     private ConnectivityManager connectivity;
@@ -69,16 +69,31 @@ public class MainActivity extends Activity {
     private String manualTarget;
     private boolean manualSucceeded;
     private String manualError;
-    private String tlsDeviceId;
+    private java.util.Set<String> tlsDevices = new java.util.HashSet<>();
+    private final java.util.Set<String> attempted = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private String manualExpectedId;
+    private boolean foreground;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private Endpoint activeEndpoint;
+    private final Map<String, Long> failedRoutes = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Runnable networkRefresh = () -> {
+        if (destroyed || !foreground) return;
+        if (web == null && !connecting) showDiscovery();
+        else if (web != null) web.evaluateJavascript("window.dispatchEvent(new Event('online'))", null);
+    };
 
     private static class Endpoint {
         String url;
         Network network;
-        Endpoint(String url, Network network) { this.url = url; this.network = network; }
+        long verifiedAt, latency;
+        Endpoint(String url, Network network, long latency) {
+            this.url = url; this.network = network; this.latency = latency;
+            this.verifiedAt = android.os.SystemClock.elapsedRealtime();
+        }
     }
 
     private static class Device {
-        String id;
+        String id, name;
         List<Endpoint> endpoints = new ArrayList<>();
     }
 
@@ -93,8 +108,12 @@ public class MainActivity extends Activity {
             multicastLock.acquire();
         }
         autoId = getPreferences(MODE_PRIVATE).getString("lastDevice", null);
-        tlsDeviceId = getPreferences(MODE_PRIVATE).getString("httpsDevice", null);
-        showDiscovery();
+        tlsDevices = new java.util.HashSet<>(getPreferences(MODE_PRIVATE).getStringSet("httpsDevices", java.util.Collections.emptySet()));
+        String previousTls = getPreferences(MODE_PRIVATE).getString("httpsDevice", null);
+        if (previousTls != null) tlsDevices.add(previousTls);
+        observeNetworks();
+        if (getIntent().getDataString() != null) acceptConnection(getIntent().getDataString());
+        else showDiscovery();
     }
 
     private TextView text(String value, int size, int color) {
@@ -109,13 +128,15 @@ public class MainActivity extends Activity {
     private void showDiscovery() {
         if (multicastLock != null && !multicastLock.isHeld()) multicastLock.acquire();
         generation++;
+        attempted.clear();
+        ((java.util.concurrent.ThreadPoolExecutor) workers).getQueue().clear();
         connecting = false;
         connectivity.bindProcessToNetwork(null);
         if (web != null) { web.destroy(); web = null; }
         ScrollView scroll = new ScrollView(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(40, 64, 40, 40);
+        root.setPadding(dp(22), dp(28), dp(22), dp(26));
         root.setBackgroundColor(Color.rgb(16, 19, 21));
         String appTitle;
         try {
@@ -123,30 +144,29 @@ public class MainActivity extends Activity {
         } catch (android.content.pm.PackageManager.NameNotFoundException error) {
             appTitle = "随手控";
         }
-        root.addView(text(appTitle, 30, Color.WHITE));
-        root.addView(text("附近的电脑", 22, Color.rgb(192, 241, 125)));
-        status = text("正在自动查找可连接的电脑…", 14, Color.LTGRAY);
-        root.addView(status);
-        deviceList = new LinearLayout(this);
-        deviceList.setOrientation(LinearLayout.VERTICAL);
-        root.addView(deviceList);
-        Button refresh = new Button(this);
-        refresh.setText("重新查找");
-        refresh.setOnClickListener(v -> { autoId = null; showDiscovery(); });
-        root.addView(refresh);
-        Button manual = new Button(this);
-        manual.setText("通过电脑地址补充查找");
-        manual.setOnClickListener(v -> manualAddress());
-        root.addView(manual);
-        Button bluetooth = new Button(this);
-        bluetooth.setText("蓝牙直连（已配对设备）");
-        bluetooth.setOnClickListener(v -> startActivity(new android.content.Intent(this, BluetoothActivity.class)));
-        root.addView(bluetooth);
-        Button help = new Button(this);
-        help.setText("连接诊断与帮助");
-        help.setOnClickListener(v -> connectionHelp());
-        root.addView(help);
-        root.addView(text("电脑接入网线、Wi-Fi、手机热点或 USB 网络共享时，均会自动尝试可用路径。\n\n请在电脑上启动随手控，并允许专用网络通信。网络设备需允许两端互访。", 13, Color.GRAY));
+        root.addView(text(appTitle + " · DIRECT REMOTE", 14, Color.rgb(153, 172, 151)));
+        TextView heading = text("连接你的电脑", 29, Color.WHITE);
+        heading.setTypeface(android.graphics.Typeface.DEFAULT_BOLD); root.addView(heading);
+        root.addView(text("自动寻找可达路径，选择电脑后安全配对。", 14, Color.LTGRAY));
+        LinearLayout actions = new LinearLayout(this); actions.setOrientation(LinearLayout.HORIZONTAL);
+        Button scan = makeButton("▣ 扫码连接", true);
+        scan.setOnClickListener(v -> startActivityForResult(new android.content.Intent(this, ScanActivity.class), 41));
+        Button manual = makeButton("⌁ 地址 / 连接码", false); manual.setOnClickListener(v -> manualAddress());
+        actions.addView(scan, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(0, -2, 1); actionParams.leftMargin = dp(8);
+        actions.addView(manual, actionParams); root.addView(actions);
+        status = text("正在自动查找可连接的电脑…", 14, Color.rgb(192, 241, 125));
+        status.setPadding(dp(14), dp(15), dp(14), dp(15));
+        status.setBackground(card(Color.rgb(30, 43, 33))); root.addView(status);
+        renderHistory(root);
+        root.addView(text("附近的电脑", 19, Color.WHITE));
+        deviceList = new LinearLayout(this); deviceList.setOrientation(LinearLayout.VERTICAL); root.addView(deviceList);
+        Button refresh = makeButton("重新查找 ↻", false);
+        refresh.setOnClickListener(v -> { autoId = null; manualTarget = null; manualExpectedId = null; failedRoutes.clear(); showDiscovery(); }); root.addView(refresh);
+        Button bluetooth = makeButton("蓝牙直连 · 已配对设备", false);
+        bluetooth.setOnClickListener(v -> startActivity(new android.content.Intent(this, BluetoothActivity.class))); root.addView(bluetooth);
+        Button help = makeButton("连接诊断与帮助 ↗", false); help.setOnClickListener(v -> connectionHelp()); root.addView(help);
+        root.addView(text("网线、Wi-Fi、热点和已有网络均会尝试。网络需要允许互访，蓝牙直连需要双方硬件。", 12, Color.rgb(137, 153, 143)));
         scroll.addView(root);
         setContentView(scroll);
         devices.clear();
@@ -182,14 +202,35 @@ public class MainActivity extends Activity {
         for (Network network : networks()) {
             NetworkCapabilities caps = network == null ? null : connectivity.getNetworkCapabilities(network);
             if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
-                workers.execute(() -> scanUdp(network, scanGeneration));
+                submit(() -> scanUdp(network, scanGeneration));
             }
         }
         // Previously verified addresses can still work when multicast/broadcast is filtered.
         String saved = getPreferences(MODE_PRIVATE).getString("lastUrl", "");
-        if (!saved.isEmpty()) probeAllNetworks(saved, autoId, scanGeneration);
+        if (manualTarget != null) {
+            final String target = manualTarget;
+            manualSucceeded = false; manualError = null;
+            probeAllNetworks(target, manualExpectedId, scanGeneration);
+            ui.postDelayed(() -> {
+                if (generation == scanGeneration && web == null && target.equals(manualTarget)) {
+                    status.setText(manualSucceeded ? "地址已验证，请选择电脑。" : manualError == null ? "暂时无法连接此地址。请查看连接诊断，或切换网络后重试。" : manualError);
+                }
+            }, 6500);
+        } else if (autoId != null) {
+            boolean restored = false;
+            JSONArray history = history();
+            for (int i = 0; i < history.length(); i++) {
+                JSONObject entry = history.optJSONObject(i);
+                if (entry != null && autoId.equals(entry.optString("id"))) {
+                    JSONArray urls = entry.optJSONArray("urls");
+                    if (urls != null) for (int j = 0; j < Math.min(4, urls.length()); j++) probeAllNetworks(urls.optString(j), autoId, scanGeneration);
+                    restored = true; break;
+                }
+            }
+            if (!restored && !saved.isEmpty()) probeAllNetworks(saved, autoId, scanGeneration);
+        }
         ui.postDelayed(() -> {
-            if (generation == scanGeneration && web == null && !connecting) {
+            if (generation == scanGeneration && web == null && !connecting && manualTarget == null) {
                 status.setText(devices.isEmpty() ? "暂未发现电脑。请检查电脑服务、防火墙及网络互访权限，也可补充电脑地址。" : "已找到 " + devices.size() + " 台电脑。选择电脑后输入配对码。");
             }
         }, 5000);
@@ -197,6 +238,7 @@ public class MainActivity extends Activity {
 
     private final List<NsdServiceInfo> resolveQueue = new ArrayList<>();
     private boolean resolving;
+    private int resolvingGeneration;
     private void resolve(NsdServiceInfo info, int scanGeneration) {
         ui.post(() -> {
             if (generation != scanGeneration) return;
@@ -208,12 +250,13 @@ public class MainActivity extends Activity {
     private void resolveNext(int scanGeneration) {
         if (resolving || resolveQueue.isEmpty() || generation != scanGeneration) return;
         resolving = true;
+        resolvingGeneration = scanGeneration;
         NsdServiceInfo next = resolveQueue.remove(0);
         try {
             nsd.resolveService(next, new NsdManager.ResolveListener() {
                 public void onResolveFailed(NsdServiceInfo service, int code) { finished(); }
                 public void onServiceResolved(NsdServiceInfo service) {
-                    if (service.getHost() != null) {
+                    if (generation == scanGeneration && service.getHost() != null) {
                         byte[] protocol = service.getAttributes().get("scheme");
                         String scheme = protocol != null && "https".equals(new String(protocol, StandardCharsets.UTF_8)) ? "https" : "http";
                         probeAllNetworks(urlFor(service.getHost(), service.getPort()).replaceFirst("^http:", scheme + ":"), null, scanGeneration);
@@ -221,7 +264,7 @@ public class MainActivity extends Activity {
                     finished();
                 }
                 private void finished() {
-                    ui.post(() -> { resolving = false; resolveNext(generation); });
+                    ui.post(() -> { if (resolvingGeneration == scanGeneration) { resolving = false; resolveNext(scanGeneration); } });
                 }
             });
         } catch (RuntimeException error) {
@@ -241,6 +284,7 @@ public class MainActivity extends Activity {
         try (MulticastSocket socket = new MulticastSocket(null)) {
             if (network != null) network.bindSocket(socket);
             socket.setBroadcast(true);
+            socket.setTimeToLive(1);
             socket.setSoTimeout(250);
             socket.bind(new InetSocketAddress(0));
             List<InetAddress> targets = new ArrayList<>();
@@ -248,7 +292,11 @@ public class MainActivity extends Activity {
             LinkProperties properties = network == null ? null : connectivity.getLinkProperties(network);
             if (properties != null) {
                 NetworkInterface nic = NetworkInterface.getByName(properties.getInterfaceName());
-                if (nic != null) socket.setNetworkInterface(nic);
+                if (nic != null) {
+                    socket.setNetworkInterface(nic);
+                    byte[] group = new byte[16]; group[0] = (byte)0xff; group[1] = 2; group[14] = 1; group[15] = 0x14;
+                    targets.add(java.net.Inet6Address.getByAddress(null, group, nic.getIndex()));
+                }
                 for (LinkAddress link : properties.getLinkAddresses()) {
                     if (link.getAddress() instanceof Inet4Address && link.getPrefixLength() < 31) {
                         byte[] bytes = link.getAddress().getAddress();
@@ -271,6 +319,9 @@ public class MainActivity extends Activity {
                             socket.setNetworkInterface(adapter);
                             byte[] request = new JSONObject().put("service", "suishoukong").put("version", 1).put("nonce", nonce).toString().getBytes(StandardCharsets.UTF_8);
                             socket.send(new DatagramPacket(request, request.length, InetAddress.getByName("239.255.77.77"), 48765));
+                            byte[] group = new byte[16]; group[0] = (byte)0xff; group[1] = 2; group[14] = 1; group[15] = 0x14;
+                            InetAddress address6 = java.net.Inet6Address.getByAddress(null, group, adapter.getIndex());
+                            socket.send(new DatagramPacket(request, request.length, address6, 48765));
                         } catch (Exception ignored) { }
                     }
                 }
@@ -295,7 +346,7 @@ public class MainActivity extends Activity {
                     String url = urlFor(packet.getAddress(), port);
                     if ("https".equals(response.optString("scheme"))) url = url.replaceFirst("^http:", "https:");
                     final String candidateUrl = url;
-                    workers.execute(() -> probe(candidateUrl, id, network, scanGeneration));
+                    queueProbe(candidateUrl, id, network, scanGeneration);
                 } catch (java.net.SocketTimeoutException ignored) { }
                 catch (Exception ignored) { }
             }
@@ -303,34 +354,40 @@ public class MainActivity extends Activity {
     }
 
     private void probeAllNetworks(String url, String expectedId, int scanGeneration) {
-        for (Network network : networks()) workers.execute(() -> probe(url, expectedId, network, scanGeneration));
+        for (Network network : networks()) queueProbe(url, expectedId, network, scanGeneration);
     }
 
     private boolean validUrl(String value) {
+        try { return value.startsWith("http") && EndpointAddress.parse(value).deviceId == null; }
+        catch (Exception error) { return false; }
+    }
+
+    private boolean submit(Runnable task) {
+        if (destroyed) return false;
+        try { workers.execute(task); return true; }
+        catch (java.util.concurrent.RejectedExecutionException error) { return false; }
+    }
+
+    private void queueProbe(String supplied, String id, Network network, int scanGeneration) {
+        if (destroyed || generation != scanGeneration) return;
         try {
-            URL url = new URL(value);
-            if ((!"http".equals(url.getProtocol()) && !"https".equals(url.getProtocol()))
-                    || url.getUserInfo() != null || url.getQuery() != null || url.getRef() != null
-                    || (!url.getPath().isEmpty() && !"/".equals(url.getPath()))) return false;
-            String host = url.getHost().replace("[", "").replace("]", "");
-            if (host.isEmpty() || host.length() > 253 || !host.matches("[a-zA-Z0-9:.%_-]+")) return false;
-            if (url.getPort() < -1 || url.getPort() == 0 || url.getPort() > 65535) return false;
-            // Resolve names on the selected Network in the background, not on the UI thread.
-            if (host.indexOf(':') < 0 && !host.matches("[0-9.]+")) {
-                if (host.equalsIgnoreCase("localhost")) return false;
-                for (String label : host.split("\\.", -1)) {
-                    if (!label.matches("[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")) return false;
-                }
-                return true;
+            EndpointAddress address = EndpointAddress.parse(supplied);
+            if (address.deviceId != null) return;
+            final String target = address.url;
+            Long blocked = failedRoutes.get(target + "|" + network);
+            if (blocked != null && blocked > android.os.SystemClock.elapsedRealtime()) return;
+            String key = scanGeneration + ":" + network + ":" + target;
+            synchronized (attempted) {
+                if (attempted.size() >= 256 || !attempted.add(key)) return;
             }
-            InetAddress address = InetAddress.getByName(host.replace("%25", "%"));
-            return !address.isAnyLocalAddress() && !address.isMulticastAddress() && !address.isLoopbackAddress();
-        } catch (Exception error) { return false; }
+            submit(() -> probe(target, id, network, scanGeneration));
+        } catch (Exception ignored) { }
     }
 
     private void probe(String url, String expectedId, Network network, int scanGeneration) {
         if (destroyed || generation != scanGeneration || !validUrl(url)) return;
         HttpURLConnection connection = null;
+        final long started = android.os.SystemClock.elapsedRealtime();
         try {
             URL target = new URL(url + "/.well-known/suishoukong");
             connection = (HttpURLConnection) (network == null ? target.openConnection() : network.openConnection(target));
@@ -348,14 +405,14 @@ public class MainActivity extends Activity {
                 }
             }
             JSONObject identity = new JSONObject(bytes.toString("UTF-8"));
-            if (!"suishoukong".equals(identity.optString("service"))) return;
+            if (!"suishoukong".equals(identity.optString("service")) || !identity.optBoolean("controllable")) return;
             String id = identity.getString("id");
             UUID.fromString(id);
             if (expectedId != null && !expectedId.equals(id)) return;
             String name = identity.optString("name", "电脑");
             ui.post(() -> {
-                if (generation == scanGeneration && url.equals(manualTarget)) manualSucceeded = true;
-                record(id, name, new Endpoint(url, network), scanGeneration);
+                if (generation == scanGeneration && url.equals(manualTarget)) { manualSucceeded = true; autoId = id; }
+                record(id, name, new Endpoint(url, network, android.os.SystemClock.elapsedRealtime() - started), scanGeneration);
             });
             // Verify other addresses on the same advertised computer automatically.
             JSONArray urls = identity.optJSONArray("urls");
@@ -364,7 +421,7 @@ public class MainActivity extends Activity {
                     String candidate = urls.optString(i);
                     if (!candidate.equals(url) && validUrl(candidate)
                             && (!url.startsWith("https://") || candidate.startsWith("https://"))) {
-                        workers.execute(() -> probe(candidate, id, network, scanGeneration));
+                        queueProbe(candidate, id, network, scanGeneration);
                     }
                 }
             }
@@ -381,20 +438,21 @@ public class MainActivity extends Activity {
 
     private void record(String id, String name, Endpoint endpoint, int scanGeneration) {
         if (destroyed || generation != scanGeneration) return;
-        if (id.equals(tlsDeviceId) && !endpoint.url.startsWith("https://")) return;
+        if ((tlsDevices.contains(id) || (id.equals(manualExpectedId) && manualTarget != null && manualTarget.startsWith("https://")))
+                && !endpoint.url.startsWith("https://")) return;
         Device device = devices.get(id);
         if (device == null) {
             if (devices.size() >= 64) return;
             device = new Device();
-            device.id = id;
+            device.id = id; device.name = name;
             devices.put(id, device);
             Device selected = device;
-            Button button = new Button(this);
-            button.setText(name + "  →");
+            Button button = makeButton(name + "  ↗\n已验证可达 · " + (endpoint.url.startsWith("https") ? "HTTPS" : "HTTP") + " · " + endpoint.latency + " ms", false);
             button.setOnClickListener(v -> connectDevice(selected));
             deviceList.addView(button);
         }
         for (Endpoint old : device.endpoints) if (old.url.equals(endpoint.url) && java.util.Objects.equals(old.network, endpoint.network)) return;
+        if (device.endpoints.size() >= 24) return;
         device.endpoints.add(endpoint);
         if (web == null && !connecting) status.setText("已找到 " + devices.size() + " 台电脑，点击即可连接。");
         if (id.equals(autoId) && web == null && !connecting) connectDevice(device);
@@ -402,22 +460,29 @@ public class MainActivity extends Activity {
 
     private void connectDevice(Device device) {
         if (connecting || destroyed) return;
+        if (device.endpoints.isEmpty()) return;
+        java.util.Collections.sort(device.endpoints, (a, b) -> Long.compare(a.latency, b.latency));
+        Endpoint fastest = device.endpoints.get(0);
+        if (android.os.SystemClock.elapsedRealtime() - fastest.verifiedAt < 5000) { open(device, fastest); return; }
         connecting = true;
         status.setText("正在自动选择可用连接…");
         List<Endpoint> candidates = new ArrayList<>(device.endpoints);
         int connectionGeneration = generation;
+        ui.postDelayed(() -> {
+            if (generation == connectionGeneration && connecting && web == null) {
+                connecting = false; status.setText("没有可达路径。可重新查找，或打开连接诊断检查网络。");
+            }
+        }, 6500);
         AtomicInteger pending = new AtomicInteger(candidates.size());
         java.util.concurrent.atomic.AtomicBoolean selected = new java.util.concurrent.atomic.AtomicBoolean();
         for (Endpoint candidate : candidates) {
-            workers.execute(() -> {
+            submit(() -> {
                 boolean reachable = reachable(candidate, device.id);
-                if (reachable && selected.compareAndSet(false, true)) ui.post(() -> { if (generation == connectionGeneration) open(device, candidate); });
+                if (reachable && selected.compareAndSet(false, true)) ui.post(() -> { if (generation == connectionGeneration && connecting) open(device, candidate); });
                 if (pending.decrementAndGet() == 0 && !selected.get()) ui.post(() -> {
                     if (generation != connectionGeneration || destroyed) return;
                     connecting = false;
-                    status.setText("连接暂不可达，正在重新查找…");
-                    autoId = device.id;
-                    showDiscovery();
+                    status.setText("连接暂不可达。请重新查找或检查网络互访权限。");
                 });
             });
         }
@@ -453,10 +518,15 @@ public class MainActivity extends Activity {
         autoId = null;
         selectedId = device.id;
         if (endpoint.url.startsWith("https://")) {
-            tlsDeviceId = device.id;
-            getPreferences(MODE_PRIVATE).edit().putString("httpsDevice", device.id).apply();
+            tlsDevices.add(device.id);
+            getPreferences(MODE_PRIVATE).edit().putStringSet("httpsDevices", new java.util.HashSet<>(tlsDevices)).apply();
         }
-        connectivity.bindProcessToNetwork(endpoint.network);
+        manualTarget = null; manualExpectedId = null;
+        activeEndpoint = endpoint;
+        saveHistory(device, endpoint);
+        if (!connectivity.bindProcessToNetwork(endpoint.network)) {
+            connecting = false; status.setText("网络已变化，请重新查找。"); return;
+        }
         getPreferences(MODE_PRIVATE).edit().putString("lastDevice", device.id).putString("lastUrl", endpoint.url).apply();
         web = new WebView(this);
         web.setBackgroundColor(Color.rgb(16, 19, 21));
@@ -468,19 +538,32 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (request.getUrl().getPath().equals("/devices")) {
+                if ("suishoukong".equals(request.getUrl().getScheme())) { acceptConnection(request.getUrl().toString()); return true; }
+                try {
+                    URL allowed = new URL(endpoint.url);
+                    String host = request.getUrl().getHost();
+                    int port = request.getUrl().getPort();
+                    if (port == -1) port = "https".equals(request.getUrl().getScheme()) ? 443 : 80;
+                    if (!allowed.getProtocol().equals(request.getUrl().getScheme()) || host == null
+                            || !allowed.getHost().replace("[", "").replace("]", "").equalsIgnoreCase(host.replace("[", "").replace("]", ""))
+                            || allowed.getPort() != port) return true;
+                } catch (Exception error) { return true; }
+                if ("/devices".equals(request.getUrl().getPath())) {
                     autoId = "1".equals(request.getUrl().getQueryParameter("reconnect")) ? selectedId : null;
                     showDiscovery();
                     return true;
                 }
-                return !request.getUrl().toString().startsWith(endpoint.url + "/");
+                return false;
             }
             @Override public void onPageFinished(WebView view, String url) { CookieManager.getInstance().flush(); }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame()) {
-                    autoId = selectedId;
-                    ui.post(() -> { if (!destroyed && web == view) showDiscovery(); });
+                    recoverWebEndpoint(view, endpoint, "当前路径暂时无法打开，正在尝试其他地址。可重新查找或查看连接诊断。");
                 }
+            }
+            @Override public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler handler, android.net.http.SslError error) {
+                handler.cancel();
+                recoverWebEndpoint(view, endpoint, "HTTPS 证书验证失败，已拒绝连接且不会降级。请检查证书与访问域名。");
             }
         });
         setContentView(web);
@@ -489,33 +572,136 @@ public class MainActivity extends Activity {
 
     private void manualAddress() {
         EditText input = new EditText(this);
-        input.setHint("IP:8765 或 https://电脑域名:8765");
-        input.setSingleLine(true);
-        new AlertDialog.Builder(this).setTitle("补充电脑地址").setView(input)
-            .setPositiveButton("查找", (dialog, which) -> {
-                String value = input.getText().toString().trim();
-                if (!value.contains("://")) value = "http://" + value;
-                value = value.replaceAll("/+$", "");
-                try {
-                    URL parsed = new URL(value);
-                    if (parsed.getPort() == -1 && "http".equals(parsed.getProtocol())) value += ":8765";
-                } catch (Exception ignored) { }
-                if (!validUrl(value)) { status.setText("请输入有效的电脑 IP、域名和端口。"); return; }
-                status.setText("正在验证电脑地址…");
-                final String target = value;
-                final int current = generation;
-                manualTarget = target;
-                manualSucceeded = false;
-                manualError = null;
-                probeAllNetworks(target, null, current);
-                ui.postDelayed(() -> {
-                    if (generation == current && web == null && target.equals(manualTarget)) {
-                        status.setText(manualSucceeded ? "电脑地址验证成功，请在列表中选择电脑。" :
-                            (manualError == null ? "地址尚未验证成功。请查看连接诊断，检查电脑服务和网络互访权限。" : manualError));
-                    }
-                }, 6000);
-            }).setNegativeButton("取消", null).show();
+        input.setHint("IP、域名或随手控连接码"); input.setSingleLine(false); input.setMinLines(2);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setTextColor(Color.WHITE);
+        new AlertDialog.Builder(this).setTitle("地址 / 连接码").setMessage("可以直接粘贴电脑提供的连接码，也支持 IPv4、IPv6 和 HTTPS 域名。")
+            .setView(input).setPositiveButton("检测并连接", (dialog, which) -> acceptConnection(input.getText().toString()))
+            .setNegativeButton("取消", null).show();
     }
+
+    private void acceptConnection(String supplied) {
+        try {
+            EndpointAddress address = EndpointAddress.parse(supplied);
+            failedRoutes.clear();
+            manualTarget = address.url; manualExpectedId = address.deviceId; autoId = address.deviceId;
+            showDiscovery();
+            status.setText("正在验证电脑地址与身份…");
+        } catch (Exception error) {
+            if (status == null) showDiscovery();
+            new AlertDialog.Builder(this).setTitle("连接地址无效").setMessage("请输入电脑 IP、域名或有效的随手控连接码。不要填写账号、配对码或文件路径。")
+                .setPositiveButton("知道了", null).show();
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, android.content.Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == 41 && result == RESULT_OK && data != null && data.getStringExtra("connection") != null) acceptConnection(data.getStringExtra("connection"));
+    }
+
+    @Override protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent); setIntent(intent);
+        if (intent.getDataString() != null) acceptConnection(intent.getDataString());
+    }
+
+    private int dp(int value) { return (int)(value * getResources().getDisplayMetrics().density + 0.5f); }
+    private android.graphics.drawable.GradientDrawable card(int color) {
+        android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
+        background.setColor(color); background.setCornerRadius(dp(12)); background.setStroke(dp(1), Color.rgb(49, 65, 53)); return background;
+    }
+    private Button makeButton(String label, boolean primary) {
+        Button button = new Button(this); button.setText(label); button.setAllCaps(false); button.setTextSize(14);
+        button.setTextColor(primary ? Color.rgb(28, 45, 22) : Color.rgb(227, 237, 224));
+        button.setBackground(card(primary ? Color.rgb(192, 241, 125) : Color.rgb(29, 39, 32)));
+        button.setPadding(dp(13), dp(11), dp(13), dp(11)); button.setMinHeight(dp(50));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2); params.topMargin = dp(9); button.setLayoutParams(params);
+        return button;
+    }
+
+    private JSONArray history() {
+        try {
+            JSONArray saved = new JSONArray(getPreferences(MODE_PRIVATE).getString("recentDevices", "[]"));
+            if (saved.length() == 0) {
+                String id = getPreferences(MODE_PRIVATE).getString("lastDevice", "");
+                String url = getPreferences(MODE_PRIVATE).getString("lastUrl", "");
+                if (!id.isEmpty() && validUrl(url)) {
+                    UUID.fromString(id);
+                    saved.put(new JSONObject().put("id", id).put("name", "上次连接的电脑").put("urls", new JSONArray().put(url)));
+                    getPreferences(MODE_PRIVATE).edit().putString("recentDevices", saved.toString()).apply();
+                }
+            }
+            return saved;
+        }
+        catch (Exception error) { return new JSONArray(); }
+    }
+    private void renderHistory(LinearLayout root) {
+        JSONArray history = history();
+        if (history.length() == 0) return;
+        root.addView(text("最近连接", 19, Color.WHITE));
+        for (int i = 0; i < Math.min(12, history.length()); i++) {
+            JSONObject entry = history.optJSONObject(i);
+            if (entry == null || entry.optString("id").isEmpty()) continue;
+            final String id = entry.optString("id");
+            LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+            Button connect = makeButton(entry.optString("name", "电脑") + "  ↗\n点击验证已保存的连接路径", false);
+            connect.setOnClickListener(v -> { manualTarget = null; manualExpectedId = null; autoId = id; showDiscovery(); });
+            row.addView(connect, new LinearLayout.LayoutParams(0, -2, 1));
+            Button forget = makeButton("移除", false); forget.setOnClickListener(v -> {
+                JSONArray remaining = new JSONArray(); JSONArray saved = history();
+                for (int j = 0; j < saved.length(); j++) {
+                    JSONObject old = saved.optJSONObject(j);
+                    if (old != null && !id.equals(old.optString("id"))) remaining.put(old);
+                }
+                getPreferences(MODE_PRIVATE).edit().putString("recentDevices", remaining.toString()).apply();
+                if (id.equals(getPreferences(MODE_PRIVATE).getString("lastDevice", ""))) getPreferences(MODE_PRIVATE).edit().remove("lastDevice").remove("lastUrl").apply();
+                if (id.equals(autoId)) autoId = null;
+                showDiscovery();
+            });
+            LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(dp(66), -2); removeParams.leftMargin = dp(8);
+            row.addView(forget, removeParams); root.addView(row);
+        }
+    }
+    private void saveHistory(Device device, Endpoint endpoint) {
+        try {
+            JSONArray saved = history(), remaining = new JSONArray();
+            java.util.LinkedHashSet<String> urls = new java.util.LinkedHashSet<>(); urls.add(endpoint.url);
+            for (Endpoint candidate : device.endpoints) if (urls.size() < 4 && (!tlsDevices.contains(device.id) || candidate.url.startsWith("https://"))) urls.add(candidate.url);
+            for (int i = 0; i < saved.length(); i++) {
+                JSONObject old = saved.optJSONObject(i);
+                if (old == null || !device.id.equals(old.optString("id"))) continue;
+                JSONArray previous = old.optJSONArray("urls");
+                if (previous != null) for (int j = 0; j < previous.length() && urls.size() < 4; j++) {
+                    String candidate = previous.optString(j);
+                    if (validUrl(candidate) && (!tlsDevices.contains(device.id) || candidate.startsWith("https://"))) urls.add(candidate);
+                }
+            }
+            JSONObject current = new JSONObject().put("id", device.id).put("name", device.name).put("urls", new JSONArray(urls)); remaining.put(current);
+            for (int i = 0; i < saved.length() && remaining.length() < 12; i++) {
+                JSONObject old = saved.optJSONObject(i);
+                if (old != null && !device.id.equals(old.optString("id"))) remaining.put(old);
+            }
+            getPreferences(MODE_PRIVATE).edit().putString("recentDevices", remaining.toString()).apply();
+        } catch (Exception ignored) { }
+    }
+
+    private void observeNetworks() {
+        networkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network network) { changed(); }
+            @Override public void onLost(Network network) { changed(); }
+            @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) { changed(); }
+            private void changed() { ui.removeCallbacks(networkRefresh); ui.postDelayed(networkRefresh, 900); }
+        };
+        try { connectivity.registerNetworkCallback(new android.net.NetworkRequest.Builder().clearCapabilities().build(), networkCallback); }
+        catch (RuntimeException error) { networkCallback = null; }
+    }
+    private void recoverWebEndpoint(WebView view, Endpoint endpoint, String message) {
+        failedRoutes.put(endpoint.url + "|" + endpoint.network, android.os.SystemClock.elapsedRealtime() + 30000);
+        ui.post(() -> {
+            if (!destroyed && web == view) { autoId = selectedId; showDiscovery(); status.setText(message); }
+        });
+    }
+    @Override public void onResume() { super.onResume(); foreground = true; }
+    @Override public void onPause() { foreground = false; super.onPause(); }
 
     private void connectionHelp() {
         StringBuilder report = new StringBuilder();
@@ -543,6 +729,7 @@ public class MainActivity extends Activity {
             discovery = null;
         }
         resolveQueue.clear();
+        resolving = false;
     }
 
     @Override public void onBackPressed() {
@@ -552,6 +739,8 @@ public class MainActivity extends Activity {
 
     @Override public void onDestroy() {
         destroyed = true;
+        ui.removeCallbacksAndMessages(null);
+        if (networkCallback != null) try { connectivity.unregisterNetworkCallback(networkCallback); } catch (RuntimeException ignored) { }
         generation++;
         stopNsd();
         workers.shutdownNow();

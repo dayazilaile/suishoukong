@@ -79,24 +79,31 @@ def main():
         compiler_hash = response.read().decode().strip()
     compiler = CACHE / 'ecj.jar'
     download(compiler_url, compiler, compiler_hash, 'sha1')
+    qr_library = CACHE / 'zxing-core-3.5.3.jar'
+    download('https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar', qr_library,
+             '8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82', 'sha256')
     android_jar = next(CACHE.glob('android-35*/android.jar'))
     aapt2 = next(CACHE.glob('android-*/aapt2'))
     build_tools = aapt2.parent
     classes = BUILD / 'classes'
+    if classes.exists():
+        shutil.rmtree(classes)
     classes.mkdir(exist_ok=True)
     sources = list((ROOT / 'android' / 'src').rglob('*.java'))
-    run('java', '-jar', compiler, '-source', '1.8', '-target', '1.8', '-proc:none',
-        '-bootclasspath', str(android_jar) + os.pathsep + str(build_tools / 'core-lambda-stubs.jar'), '-d', classes, *sources)
+    run('java', '-jar', compiler, '-source', '1.8', '-target', '1.8', '-proc:none', '-encoding', 'UTF-8',
+        '-bootclasspath', str(android_jar) + os.pathsep + str(build_tools / 'core-lambda-stubs.jar'),
+        '-classpath', qr_library, '-d', classes, *sources)
     dex = BUILD / 'dex'
     dex.mkdir(exist_ok=True)
     run('java', '-cp', build_tools / 'lib' / 'd8.jar', 'com.android.tools.r8.D8',
-        '--min-api', '23', '--lib', android_jar, '--output', dex, *classes.rglob('*.class'))
+        '--min-api', '23', '--lib', android_jar, '--output', dex, qr_library, *classes.rglob('*.class'))
     unsigned = BUILD / 'unsigned.apk'
     run(aapt2, 'link', '-I', android_jar, '--manifest', ROOT / 'android' / 'AndroidManifest.xml',
         '--min-sdk-version', '23', '--target-sdk-version', '35', '--version-code', str(version_code),
         '--version-name', version, '-o', unsigned)
     with zipfile.ZipFile(unsigned, 'a') as archive:
         archive.write(dex / 'classes.dex', 'classes.dex')
+        archive.write(ROOT / 'android' / 'licenses' / 'zxing-LICENSE.txt', 'assets/licenses/zxing-LICENSE.txt')
     aligned = BUILD / 'aligned.apk'
     run(build_tools / 'zipalign', '-f', '4', unsigned, aligned)
     if not key.exists():

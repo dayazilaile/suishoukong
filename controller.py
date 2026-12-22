@@ -14,6 +14,13 @@ ACTIONS = {
     'present_start': (0x74,), 'present_exit': (0x1B,),
 }
 
+SHORTCUTS = {
+    'enter': (0x0D,), 'tab': (0x09,), 'backspace': (0x08,), 'escape': (0x1B,),
+    'space': (0x20,), 'left': (0x25,), 'up': (0x26,), 'right': (0x27,), 'down': (0x28,),
+    'home': (0x24,), 'end': (0x23,), 'select_all': (0x11, 0x41), 'copy': (0x11, 0x43),
+    'paste': (0x11, 0x56), 'undo': (0x11, 0x5A), 'redo': (0x11, 0x59), 'find': (0x11, 0x46),
+}
+
 
 class WindowsController:
     def __init__(self):
@@ -34,6 +41,7 @@ class WindowsController:
         self.user32.GetAncestor.restype = wintypes.HWND
         self.user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
         self.user32.IsIconic.argtypes = [wintypes.HWND]
+        self.user32.IsZoomed.argtypes = [wintypes.HWND]
         self.user32.SetForegroundWindow.argtypes = [wintypes.HWND]
         self.user32.SetForegroundWindow.restype = wintypes.BOOL
         self.callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -59,7 +67,7 @@ class WindowsController:
             _anonymous_ = ('value',)
             _fields_ = [('type', wintypes.DWORD), ('value', InputUnion)]
 
-        self.Input, self.KeyboardInput = Input, KeyboardInput
+        self.Input, self.KeyboardInput, self.MouseInput = Input, KeyboardInput, MouseInput
         self.user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(Input), ctypes.c_int]
         self.user32.SendInput.restype = wintypes.UINT
 
@@ -99,12 +107,64 @@ class WindowsController:
                     process = ''
                 fingerprint = hashlib.sha256(f'{hwnd}:{pid.value}:{title.value}'.encode()).hexdigest()
                 result.append({'id': str(hwnd), 'title': title.value, 'active': hwnd == foreground,
-                               'process': process, 'fingerprint': fingerprint})
+                               'process': process, 'fingerprint': fingerprint,
+                               'minimized': bool(self.user32.IsIconic(hwnd)), 'maximized': bool(self.user32.IsZoomed(hwnd))})
             return True
 
         if not self.user32.EnumWindows(collect, 0):
             raise RuntimeError('无法读取 Windows 窗口列表。')
         return result
+
+    def input(self, data):
+        kind = data.get('kind')
+        events = []
+        if kind == 'move':
+            dx, dy = data.get('dx'), data.get('dy')
+            if any(type(v) is not int or not -500 <= v <= 500 for v in (dx, dy)):
+                raise ValueError('鼠标移动范围无效。')
+            events = [self.Input(type=0, mi=self.MouseInput(dx=dx, dy=dy, dwFlags=1))]
+        elif kind == 'scroll':
+            steps = data.get('steps')
+            if type(steps) is not int or not -12 <= steps <= 12:
+                raise ValueError('滚动幅度无效。')
+            events = [self.Input(type=0, mi=self.MouseInput(mouseData=(steps * 120) & 0xffffffff, dwFlags=0x800))]
+        elif kind == 'click':
+            button = data.get('button')
+            if button not in ('left', 'right', 'double'):
+                raise ValueError('鼠标按键无效。')
+            flags = (8, 16) if button == 'right' else (2, 4)
+            for _ in range(2 if button == 'double' else 1):
+                events += [self.Input(type=0, mi=self.MouseInput(dwFlags=flag)) for flag in flags]
+        elif kind == 'text':
+            text = data.get('text')
+            if not isinstance(text, str) or not 1 <= len(text) <= 2000 or '\0' in text:
+                raise ValueError('请输入 1 至 2000 字的文字。')
+            raw = text.encode('utf-16-le')
+            for index in range(0, len(raw), 2):
+                unit = int.from_bytes(raw[index:index + 2], 'little')
+                events += [self.Input(type=1, ki=self.KeyboardInput(wScan=unit, dwFlags=flag)) for flag in (4, 6)]
+        elif kind == 'key':
+            name = data.get('key')
+            if not isinstance(name, str) or name not in SHORTCUTS:
+                raise ValueError('不支持的快捷键。')
+            return self._press_keys(SHORTCUTS[name])
+        else:
+            raise ValueError('不支持的输入操作。')
+        inputs = (self.Input * len(events))(*events)
+        if self.user32.SendInput(len(events), inputs, ctypes.sizeof(self.Input)) != len(events):
+            if kind == 'click':
+                releases = [self.Input(type=0, mi=self.MouseInput(dwFlags=flag)) for flag in (4, 16)]
+                self.user32.SendInput(2, (self.Input * 2)(*releases), ctypes.sizeof(self.Input))
+            raise RuntimeError('Windows 拒绝输入，请确认桌面已解锁，目标程序权限允许操作。')
+
+    def window_state(self, window_id, fingerprint, state):
+        record = next((item for item in self.windows() if item['id'] == window_id), None)
+        if record is None or record['fingerprint'] != fingerprint:
+            raise ValueError('窗口已变化，请刷新后重试。')
+        states = {'minimize': 6, 'maximize': 3, 'restore': 9}
+        if not isinstance(state, str) or state not in states:
+            raise ValueError('窗口状态无效。')
+        self.user32.ShowWindow(int(window_id), states[state])
 
     def activate(self, window_id):
         if window_id not in {window['id'] for window in self.windows()}:
